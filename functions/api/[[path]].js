@@ -65,25 +65,6 @@ const rollExpression = (parsed, mode) => {
   return { rolls, kept: rolls, total: sum + parsed.modifier };
 };
 
-const abilityModifier = (score) => {
-  const value = Number(score) || 0;
-  if (value <= 1) return value - 6;
-  if (value === 2) return -4;
-  if (value === 3) return -3;
-  if (value <= 5) return -2;
-  if (value <= 8) return -1;
-  if (value <= 12) return 0;
-  if (value <= 15) return 1;
-  if (value <= 17) return 2;
-  return value - 15;
-};
-
-const dexterityModifier = (sheet) => {
-  const attrs = Array.isArray(sheet && sheet.attrs) ? sheet.attrs : [];
-  const dexterity = attrs.find((attr) => String(attr[0]).toLowerCase().startsWith('destreza'));
-  return dexterity ? abilityModifier(dexterity[1]) : 0;
-};
-
 const movementLimitOf = (sheet) => {
   const value = parseFloat(String((sheet && sheet.speed) ?? '').replace(',', '.'));
   return value > 0 ? value : 9;
@@ -550,7 +531,7 @@ export async function onRequest({ request, env, params }) {
             init: null,
             roll: 0,
             tie: 0,
-            mod: sheet ? dexterityModifier(sheet) : 0,
+            mod: 0,
             moved: 0,
             limit: sheet ? movementLimitOf(sheet) : 9
           });
