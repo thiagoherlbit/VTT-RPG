@@ -352,7 +352,7 @@
       '<stop offset="0" stop-color="#c4202e"/><stop offset="0.55" stop-color="#6e0d16"/><stop offset="1" stop-color="#25030a"/>' +
       '</radialGradient></defs></svg>' +
       '<button class="bt play-fab" data-play="toggle" aria-label="Abrir mesa de dados">' + dieMarkup(20, '20') + '</button>' +
-      '<div class="play-turnbar" id="play-turnbar" hidden></div>' +
+      '<span class="play-badge" id="play-badge" hidden>!</span>' +
       '<section class="pn play-card" id="play-card" hidden><div class="roll-stage"></div><small class="mu">Clique para fechar</small></section>' +
       '<div class="play-modal" id="play-modal">' +
       '<section class="pn play-sheet" role="dialog" aria-label="Mesa de dados">' +
@@ -520,55 +520,21 @@
       '</div>';
   }
 
-  function chipMarkup(entry, index) {
+  function renderBadge() {
+    const badge = document.getElementById('play-badge');
     const combat = state.combat;
-    const classes = ['turn-chip', entry.kind === 'npc' ? 'npc' : 'player'];
-    if (combat.phase === 'running' && index === combat.turn) classes.push('current');
-    if (!entry.present || !entry.alive) classes.push('out');
-    return '<li class="' + classes.join(' ') + '" title="' + escapeHtml(entry.name) + '">' +
-      '<i>' + escapeHtml(entry.name.slice(0, 2).toUpperCase()) + '</i>' +
-      '<span>' + (entry.init === null ? '?' : entry.init) + '</span></li>';
-  }
-
-  function renderTurnBar() {
-    const bar = document.getElementById('play-turnbar');
-    const combat = state.combat;
-    const master = isMasterUser();
-    if (combat.phase === 'idle' || !state.me) {
-      bar.hidden = true;
-      return;
-    }
-
-    const chips = '<ol class="turn-chips">' + combat.order.map(chipMarkup).join('') + '</ol>';
-    bar.hidden = false;
-    bar.classList.remove('mine');
-
-    if (combat.phase === 'rolling') {
-      const rolled = combat.order.filter(function (entry) { return entry.init !== null; }).length;
-      const mineEntry = combat.order.find(function (entry) {
-        return entry.owner === state.me.id && entry.init === null;
-      });
-      let action = '';
-      if (mineEntry) {
-        action = '<button class="bt gold" data-play-init="' + escapeHtml(mineEntry.tokenId) + '">🎲 Rolar iniciativa (d20' + (mineEntry.mod ? formatSigned(mineEntry.mod) : '') + ')</button>';
-        bar.classList.add('mine');
-      } else if (master && rolled < combat.order.length) {
-        action = '<button class="bt" data-play-combat="roll_pending">Rolar pendentes</button>';
+    let needsAttention = false;
+    if (state.me && !isMasterUser()) {
+      if (combat.phase === 'rolling') {
+        needsAttention = combat.order.some(function (entry) {
+          return entry.owner === state.me.id && entry.init === null;
+        });
+      } else if (combat.phase === 'running') {
+        const current = combat.order[combat.turn];
+        needsAttention = Boolean(current && current.owner === state.me.id);
       }
-      bar.innerHTML = '<div class="turn-head"><b>⚔️ Iniciativa · ' + rolled + '/' + combat.order.length + '</b>' + action + '</div>' + chips;
-      return;
     }
-
-    const current = combat.order[combat.turn];
-    const mine = !master && current.owner === state.me.id;
-    const remaining = Math.max(0, current.limit - current.moved);
-    bar.classList.toggle('mine', mine);
-    bar.innerHTML =
-      '<div class="turn-head"><b>⚔️ Rodada ' + combat.round + '</b>' +
-      '<span class="turn-now">' + (mine ? 'SUA VEZ, ' : 'Turno de ') + escapeHtml(current.name) + '</span>' +
-      '<span class="turn-move">👣 ' + remaining.toFixed(1).replace('.', ',') + 'm</span>' +
-      (master || mine ? '<button class="bt gold" data-play-combat="end_turn">Passar turno</button>' : '') +
-      '</div>' + chips;
+    badge.hidden = !needsAttention;
   }
 
   function announceTurn() {
@@ -613,7 +579,7 @@
       document.getElementById('play-hide-wrap').hidden = !isMasterUser();
       renderLog();
       renderCombat();
-      renderTurnBar();
+      renderBadge();
       document.dispatchEvent(new CustomEvent('play:update'));
     }
     announcePhase();
