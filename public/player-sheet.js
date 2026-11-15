@@ -215,7 +215,7 @@
     if (!cid || !ME) return;
     setSyncState(true);
     var entry = DATA.find(function (p) { return p.id === cid; });
-    if (entry) entry.sheet = cl(S);
+    if (entry) entry.sheet = S;
 
     api('sheet/' + cid, 'PUT', S).then(function () {
       setSyncState(false);
@@ -254,13 +254,13 @@
       '</section>';
   }
 
-  function moveCard(delay) {
+  function moveRow() {
     var speed = S.speed == null ? 9 : S.speed;
-    return '<section class="pn rise" data-v="mv"' + delay + '>' +
-      '<h2>' + I(P.boot, 'sw') + 'Movimento</h2>' +
-      '<div class="nums"><input type="number" min="0" step="0.5" data-set="speed" value="' + speed + '" aria-label="Movimento por turno em metros"><span>m</span></div>' +
-      '<p class="hint mu">Quantos metros este personagem anda por turno em combate.</p>' +
-      '</section>';
+    return '<div class="at" title="Quantos metros este personagem anda por turno em combate">' +
+      '<input class="an" value="Movimento por turno" disabled aria-label="Movimento por turno">' +
+      '<input class="vl" type="number" min="0" step="0.5" data-set="speed" value="' + speed + '" aria-label="Movimento por turno em metros">' +
+      '<span class="mu">m</span>' +
+      '</div>';
   }
 
   function paint(k) {
@@ -436,6 +436,7 @@
     var entry = DATA.find(function (p) { return p.id === cid; }) || DATA[0];
     cid = entry.id;
     S = normalizeSheet(entry.sheet, entry.name);
+    entry.sheet = S;
     var lockedForPlayer = !isMaster && !!S.lock;
 
     renderSheetBar();
@@ -524,6 +525,7 @@
           (lockedForPlayer ? '' : '<button class="bt x" data-act="delAt" data-i="' + i + '" aria-label="Remover atributo">×</button>') +
           '</div>';
       }).join('') +
+      moveRow() +
       '<p class="hint mu">O número ao lado de cada atributo é a vantagem (+) ou a desvantagem (−) que ele dá.</p>' +
       (lockedForPlayer ? '' : '<p><button class="bt" data-act="addAt">Novo atributo</button></p>') +
       '</section>' +
@@ -547,7 +549,7 @@
       '<span>Sincronizado automaticamente com o servidor.</span>' +
       '</footer>';
 
-    app.innerHTML = '<div class="col">' + hero + ban + '<div class="vts">' + vital('hp', d()) + vital('st', d()) + moveCard(d()) + '</div>' + inv + sk + '</div>' + side + ft;
+    app.innerHTML = '<div class="col">' + hero + ban + '<div class="vts">' + vital('hp', d()) + vital('st', d()) + '</div>' + inv + sk + '</div>' + side + ft;
 
     setTimeout(function () {
       paint('hp');
