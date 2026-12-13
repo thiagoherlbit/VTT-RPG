@@ -1,911 +1,1430 @@
+// ============================================================================
+// Mesa & Grimório — Login, Ficha de Personagem, Mini-Ficha & Gestão de Jogadores
+// Caminho: public/player-sheet.js
+// ============================================================================
 (function () {
   'use strict';
 
-  var V0 = function (n) { return { n: n, c: 0, m: 0 }; };
-  var D = {
-    name: '',
-    title: '',
-    motto: '',
-    notes: '',
-    mnotes: '',
-    lock: false,
-    speed: 9,
-    attrs: [
-      ['Força', 0],
-      ['Destreza', 0],
-      ['Constituição', 0],
-      ['Inteligência', 0],
-      ['Presença', 0]
-    ],
-    hp: { n: 'Vida', c: 0, m: 0, x: 0 },
-    st: V0('Stamina'),
-    avatar: '',
-    banner: '',
-    bg: '',
-    skills: [],
-    items: []
+  const App = window.App;
+  const $ = function (id) { return document.getElementById(id); };
+
+  const ITEM_TYPES = {
+    weapon:     { label: 'Armas',       color: '#c93a46', icon: 'sword' },
+    armor:      { label: 'Proteção',    color: '#7f98b3', icon: 'shield' },
+    consumable: { label: 'Consumíveis', color: '#4fa36b', icon: 'potion' },
+    item:       { label: 'Equipamento', color: '#c9a24f', icon: 'bag' },
+    quest:      { label: 'Relíquias',   color: '#a864d8', icon: 'eye' }
   };
 
-  var TY = {
-    'Arma': '#d1303c',
-    'Relíquia': '#d8b45a',
-    'Consumível': '#4fa36b',
-    'Munição': '#6f8fb8',
-    'Outro': '#8a7f7c'
-  };
-  var TN = Object.keys(TY);
-
-  function I(p, c) {
-    return '<svg class="ic' + (c ? ' ' + c : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + p + '</svg>';
-  }
-
-  var P = {
-    cross: '<path d="M12 2v20M5 8h14"/>',
-    drop: '<path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z"/>',
-    dag: '<path d="M12 2l3 11-3 3-3-3z"/><path d="M7 16h10M12 16v6"/>',
-    bul: '<path d="M9 21V10c0-4 1.5-6 3-7 1.5 1 3 3 3 7v11zM9 17h6"/>',
-    dia: '<path d="M12 3l8 9-8 9-4-4.5L4 12z"/>',
-    skull: '<path d="M12 3a8 8 0 0 0-8 8c0 3 1.5 4.5 3 5.5V20h10v-3.5c1.5-1 3-2.5 3-5.5a8 8 0 0 0-8-8z"/><circle cx="9" cy="11" r="1.8"/><circle cx="15" cy="11" r="1.8"/><path d="M12 14v2M10 20v-2M14 20v-2"/>',
-    heart: '<path d="M12 21s-8-5.5-8-11a4.5 4.5 0 0 1 8-2.5A4.5 4.5 0 0 1 20 10c0 5.5-8 11-8 11z"/>',
-    flame: '<path d="M12 2c1 4 5 6 5 11a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-4-1-6 1-10z"/>',
-    eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle class="pu" cx="12" cy="12" r="2.8"/>',
-    boot: '<path d="M8 3h6v7l5 3v6H5V5z"/><path d="M5 15h8"/>',
-    sig: '<circle cx="12" cy="12" r="9.5"/><path d="M12 3l5.3 16.3L3.4 9.2h17.2L6.7 19.3z"/>'
+  const ICONS = {
+    heart:  '<svg class="ic ht" viewBox="0 0 24 24"><path d="M12 20.5S4 15.2 4 9.2A4.5 4.5 0 0 1 12 6.5a4.5 4.5 0 0 1 8 2.7c0 6-8 11.3-8 11.3z"/></svg>',
+    flame:  '<svg class="ic fm" viewBox="0 0 24 24"><path d="M12 2.5c2.8 3.6 6 6.4 6 11a6 6 0 0 1-12 0c0-2.5 1.3-5 3.1-7 .2 2 1.2 3 2.2 3.3C10.5 7.4 11 4.6 12 2.5z"/></svg>',
+    eye:    '<svg class="ic ey" viewBox="0 0 24 24"><path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6z"/><circle class="pu" cx="12" cy="12" r="2.7"/></svg>',
+    sigil:  '<svg class="ic sg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="12,3.5 19,17 5,17"/></svg>',
+    bag:    '<svg class="ic sw" viewBox="0 0 24 24"><path d="M6 8h12l1.2 12H4.8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>',
+    sword:  '<svg class="ic gw" viewBox="0 0 24 24"><path d="M18.5 3.5 20.5 5.5 9.5 16.5l-3.5 1 1-3.5z"/><path d="M5 15l4 4"/><path d="M4 20l2-2"/></svg>',
+    shield: '<svg class="ic gw" viewBox="0 0 24 24"><path d="M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5-4-1.7-7-5-7-9.5V6z"/></svg>',
+    potion: '<svg class="ic gw" viewBox="0 0 24 24"><path d="M9 3h6"/><path d="M10 3v4.5L5.5 15a4 4 0 0 0 3.4 6h6.2a4 4 0 0 0 3.4-6L14 7.5V3"/></svg>',
+    scroll: '<svg class="ic" viewBox="0 0 24 24"><path d="M6 4h11a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>',
+    user:   '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="4"/><path d="M4.5 20c1.4-4 4.3-6 7.5-6s6.1 2 7.5 6"/></svg>'
   };
 
-  var TIC = {
-    'Arma': 'dag',
-    'Relíquia': 'cross',
-    'Consumível': 'drop',
-    'Munição': 'bul',
-    'Outro': 'dia'
-  };
-
-  var VI = {
-    hp: [I(P.heart, 'ht'), 'Vida', ['Dano', 'Curar']],
-    st: [I(P.flame, 'fm'), 'Stamina', ['Gastar', 'Recuperar']]
-  };
-
-  function mod(v) {
-    v = +v || 0;
-    if (v <= 1) return v - 6;
-    if (v === 2) return -4;
-    if (v === 3) return -3;
-    if (v <= 5) return -2;
-    if (v <= 8) return -1;
-    if (v <= 12) return 0;
-    if (v <= 15) return 1;
-    if (v <= 17) return 2;
-    return v - 15;
-  }
-
-  function sg(n) { return (n > 0 ? '+' : '') + n; }
-
-  function modH(i, v) {
-    var m = mod(v);
-    return '<small class="mod ' + (m > 0 ? 'pos' : m < 0 ? 'neg' : '') + '" data-mod="' + i + '" data-act="roll-attr" data-i="' + i + '" title="Clique para rolar 1d20 com este bônus">' + sg(m) + '</small>';
-  }
-
-  function cl(o) { return JSON.parse(JSON.stringify(o)); }
-
-  var KEY = sessionStorage.getItem('fk') || '';
-  var ME = null;
-  var DATA = [];
-  var cid = '';
-  var adm = 0; // 0 = ficha, 1 = gerenciar jogadores
-  var S = cl(D);
-  var oi = -1;
-  var fl = 'Tudo';
-  var pend = null;
-  var tt = 0;
-  var st0 = 0;
-  var booted = 0;
-
-  var app = document.getElementById('app');
-  var md = document.getElementById('md');
-  var pick = document.getElementById('pick');
-  var te = document.getElementById('toast');
-  var nv = document.getElementById('nv');
-  var sbar = document.getElementById('sheet-bar');
-
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
-
-  function toast(m) {
-    if (!te) return;
-    te.textContent = m;
-    te.classList.add('on');
-    clearTimeout(tt);
-    tt = setTimeout(function () { te.classList.remove('on'); }, 3000);
-  }
-
-  function imgOr(s, ic, a, c) {
-    return s ? '<img src="' + esc(s) + '" alt="' + esc(a) + '">' : I(P[ic], c);
-  }
-
-  function api(path, method, body) {
-    return fetch('/api/' + path, {
-      method: method || 'GET',
-      headers: {
-        'content-type': 'application/json',
-        'x-key': KEY
-      },
-      body: body === undefined ? undefined : JSON.stringify(body)
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) {
-        if (!r.ok) throw new Error(j.error || 'Erro na requisição');
-        return j;
-      });
-    });
+  function defaultSheet(fallbackName) {
+    return {
+      name: fallbackName || 'Sem Nome',
+      sub: '',
+      level: 1,
+      ac: 10,
+      initBonus: '',
+      speed: 9,
+      avatar: '',
+      banner: '',
+      bg: '',
+      hp: { n: 'Vida', c: 20, m: 20, x: 0 },
+      st: { n: 'Stamina', c: 10, m: 10 },
+      attrs: [
+        ['Força', 10],
+        ['Destreza', 10],
+        ['Constituição', 10],
+        ['Inteligência', 10],
+        ['Sabedoria', 10],
+        ['Carisma', 10]
+      ],
+      inv: [],
+      skills: [],
+      notes: '',
+      mnotes: '',
+      lock: false
+    };
   }
 
   function normalizeSheet(raw, fallbackName) {
-    var base = cl(D);
-    base.name = fallbackName || '';
-    if (!raw || typeof raw !== 'object') return base;
+    const base = defaultSheet(fallbackName);
+    const s = raw && typeof raw === 'object' ? raw : {};
 
-    var out = Object.assign({}, base, raw);
-    if (!out.name && fallbackName) out.name = fallbackName;
-
-    if (typeof raw.hp === 'number') {
-      out.hp = { n: 'Vida', c: raw.hp, m: Number(raw.mhp) || raw.hp || 20, x: Number(raw.tempHp) || 0 };
-    } else {
-      out.hp = Object.assign(cl(D.hp), raw.hp || {});
-    }
-
-    if (typeof raw.st === 'number') {
-      out.st = { n: 'Stamina', c: raw.st, m: Number(raw.mst) || raw.st || 10 };
-    } else {
-      out.st = Object.assign(V0('Stamina'), raw.st || {});
-    }
-
-    if (raw.attrs && !Array.isArray(raw.attrs) && typeof raw.attrs === 'object') {
-      out.attrs = Object.keys(raw.attrs).map(function (k) { return [k, Number(raw.attrs[k]) || 0]; });
-    } else if (Array.isArray(raw.attrs)) {
-      out.attrs = raw.attrs;
-    }
-
-    if (!Array.isArray(out.items) && Array.isArray(raw.inventory)) {
-      out.items = raw.inventory.map(function (it) {
-        return {
-          n: it.name || it.n || '',
-          q: Number(it.qty || it.q) || 1,
-          t: it.t || 'Outro',
-          d: it.desc || it.d || '',
-          dm: it.dm || '',
-          dt: it.dt || '',
-          img: it.img || ''
+    const hpObj = s.hp && typeof s.hp === 'object'
+      ? {
+          n: String(s.hp.n || 'Vida'),
+          c: Number(s.hp.c ?? 20),
+          m: Math.max(1, Number(s.hp.m ?? 20)),
+          x: Math.max(0, Number(s.hp.x ?? 0))
+        }
+      : {
+          n: 'Vida',
+          c: Number(s.hp ?? 20),
+          m: Math.max(1, Number(s.mhp ?? s.hp ?? 20)),
+          x: Math.max(0, Number(s.tempHp ?? 0))
         };
-      });
-    } else if (!Array.isArray(out.items)) {
-      out.items = [];
-    }
 
-    if (Array.isArray(raw.skills)) {
-      out.skills = raw.skills.map(function (sk) {
-        if (sk.n !== undefined) return sk;
-        return {
-          n: sk.name || '',
-          c: parseInt(String(sk.cost || '0').replace(/\D+/g, ''), 10) || 0,
-          dm: sk.dm || '',
-          d: sk.desc || '',
-          img: sk.img || ''
+    const stObj = s.st && typeof s.st === 'object'
+      ? {
+          n: String(s.st.n || 'Stamina'),
+          c: Number(s.st.c ?? 10),
+          m: Math.max(1, Number(s.st.m ?? 10))
+        }
+      : {
+          n: 'Stamina',
+          c: Number(s.st ?? 10),
+          m: Math.max(1, Number(s.mst ?? s.st ?? 10))
         };
-      });
+
+    const attrs = Array.isArray(s.attrs) && s.attrs.length
+      ? s.attrs.map(function (a) {
+          return Array.isArray(a) ? [String(a[0] || 'Atributo'), Number(a[1] ?? 10)] : ['Atributo', 10];
+        })
+      : base.attrs;
+
+    const inv = Array.isArray(s.inv)
+      ? s.inv.map(function (it, idx) {
+          return {
+            id: it.id || ('it_' + idx + '_' + Date.now().toString(36)),
+            n: String(it.n || 'Item'),
+            t: ITEM_TYPES[it.t] ? it.t : 'item',
+            q: Math.max(0, Number(it.q ?? 1)),
+            dm: String(it.dm || ''),
+            img: String(it.img || ''),
+            d: String(it.d || '')
+          };
+        })
+      : [];
+
+    const skills = Array.isArray(s.skills)
+      ? s.skills.map(function (sk, idx) {
+          return {
+            id: sk.id || ('sk_' + idx + '_' + Date.now().toString(36)),
+            n: String(sk.n || 'Habilidade'),
+            dmg: String(sk.dmg || sk.r || ''),
+            cost: Math.max(0, Number(sk.cost ?? 0)),
+            img: String(sk.img || ''),
+            d: String(sk.d || '')
+          };
+        })
+      : [];
+
+    return {
+      name: String(s.name || base.name),
+      sub: String(s.sub || ''),
+      level: Math.max(0, Number(s.level ?? 1)),
+      ac: Number.isFinite(Number(s.ac)) && s.ac !== '' ? Number(s.ac) : 10,
+      initBonus: s.initBonus === '' || s.initBonus === undefined || s.initBonus === null ? '' : Number(s.initBonus),
+      speed: Number(s.speed) > 0 ? Number(s.speed) : 9,
+      avatar: String(s.avatar || ''),
+      banner: String(s.banner || ''),
+      bg: String(s.bg || ''),
+      hp: hpObj,
+      st: stObj,
+      attrs: attrs,
+      inv: inv,
+      skills: skills,
+      notes: String(s.notes || ''),
+      mnotes: String(s.mnotes || ''),
+      lock: Boolean(s.lock)
+    };
+  }
+
+  // ── Estado Interno do Módulo de Fichas ────────────────────────────────────
+  let players = [];
+  let activeId = '';
+  let invTab = 'all';
+  let openItemId = '';
+  let saveTimer = null;
+  let dirty = false;
+  let saving = false;
+  let pickCallback = null;
+  let miniContainer = null;
+
+  function activePlayer() {
+    return players.find(function (p) { return p.id === activeId; }) || players[0] || null;
+  }
+
+  function activeSheet() {
+    const p = activePlayer();
+    return p ? p.sheet : null;
+  }
+
+  function isLockedForMe(sheet) {
+    return Boolean(!App.isMaster() && sheet && sheet.lock);
+  }
+
+  function computeAutoInit(sheet) {
+    if (!sheet) return 0;
+    if (sheet.initBonus !== '' && sheet.initBonus !== null && sheet.initBonus !== undefined && Number.isFinite(Number(sheet.initBonus))) {
+      return Number(sheet.initBonus);
+    }
+    const dex = (sheet.attrs || []).find(function (a) {
+      return /destreza|agilidade|dex|agi/i.test(String(a[0] || ''));
+    });
+    return dex ? App.attrMod(dex[1]) : 0;
+  }
+
+  function applyBackground(bgUrl) {
+    const bgi = $('bgi');
+    if (bgi) {
+      bgi.style.backgroundImage = bgUrl ? 'url("' + bgUrl.replace(/"/g, '%22') + '")' : '';
+    }
+  }
+
+  // ── Auto-Save com Debounce ────────────────────────────────────────────────
+  function setSyncIndicator(state) {
+    const dot = $('sheet-sync-dot');
+    const txt = $('sheet-sync-txt');
+    if (!dot || !txt) return;
+    dot.classList.toggle('pending', state === 'pending' || state === 'saving');
+    if (state === 'pending') txt.textContent = 'Alterações pendentes...';
+    else if (state === 'saving') txt.textContent = 'Salvando...';
+    else if (state === 'error') txt.textContent = 'Erro ao salvar';
+    else txt.textContent = 'Salvo na nuvem';
+  }
+
+  function scheduleSave(immediate) {
+    dirty = true;
+    setSyncIndicator('pending');
+    clearTimeout(saveTimer);
+    if (immediate) {
+      flushSave();
     } else {
-      out.skills = [];
-    }
-
-    if (!out.bg && raw.pageBg) out.bg = raw.pageBg;
-    return out;
-  }
-
-  function setSyncState(pending) {
-    var dot = document.getElementById('sync-dot');
-    var txt = document.getElementById('sync-txt');
-    if (dot) dot.classList.toggle('pending', !!pending);
-    if (txt) txt.textContent = pending ? 'Salvando no grimório...' : 'Salvo no servidor';
-  }
-
-  function flush(showToast) {
-    clearTimeout(st0);
-    if (!cid || !ME) return;
-    setSyncState(true);
-    var entry = DATA.find(function (p) { return p.id === cid; });
-    if (entry) entry.sheet = S;
-
-    api('sheet/' + cid, 'PUT', S).then(function () {
-      setSyncState(false);
-      if (showToast) toast('Ficha salva no grimório!');
-    }).catch(function (e) {
-      toast(e.message);
-    });
-  }
-
-  function save() {
-    clearTimeout(st0);
-    setSyncState(true);
-    st0 = setTimeout(function () { flush(false); }, 650);
-  }
-
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) flush(false);
-  });
-
-  function setPath(p, v) {
-    var k = p.split('.'), o = S, i;
-    for (i = 0; i < k.length - 1; i++) o = o[k[i]];
-    o[k[k.length - 1]] = v;
-  }
-
-  function vital(k, d) {
-    var v = S[k], hp = k === 'hp', L = v.n || VI[k][1], b = VI[k][2];
-    return '<section class="pn rise" data-v="' + k + '"' + d + '>' +
-      '<h2>' + VI[k][0] + '<input class="vn" data-set="' + k + '.n" value="' + esc(L) + '" aria-label="Nome da barra"></h2>' +
-      '<div class="nums"><input type="number" min="0" data-set="' + k + '.c" value="' + v.c + '" aria-label="' + esc(L) + ' atual"><span>/</span><input type="number" min="0" data-set="' + k + '.m" value="' + v.m + '" aria-label="' + esc(L) + ' máxima"></div>' +
-      (hp ? '<svg class="ecg" viewBox="0 0 120 24" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,12 30,12 36,12 40,3 46,21 51,12 80,12 86,8 90,12 120,12"/></svg>' : '') +
-      '<div class="bar b1"><i></i></div>' +
-      (hp ? '<div class="xr"><label>Vida extra <input type="number" min="0" data-set="hp.x" value="' + (v.x || 0) + '"></label></div><div class="bar b2"><i></i></div>' : '') +
-      '<div class="ctl"><input type="number" min="1" value="1" data-amt="' + k + '" aria-label="Valor"><button class="bt" data-act="dmg" data-k="' + k + '">' + b[0] + '</button><button class="bt" data-act="heal" data-k="' + k + '">' + b[1] + '</button>' + (hp ? '<button class="bt" data-act="xtra">+ Extra</button>' : '') + '</div>' +
-      (v.m > 0 ? '' : '<p class="hint mu">Defina o máximo primeiro.</p>') +
-      '</section>';
-  }
-
-  function moveRow() {
-    var speed = S.speed == null ? 9 : S.speed;
-    return '<div class="at" title="Quantos metros este personagem anda por turno em combate">' +
-      '<input class="an" value="Movimento por turno" disabled aria-label="Movimento por turno">' +
-      '<input class="vl" type="number" min="0" step="0.5" data-set="speed" value="' + speed + '" aria-label="Movimento por turno em metros">' +
-      '<span class="mu">m</span>' +
-      '</div>';
-  }
-
-  function paint(k) {
-    var s = document.querySelector('[data-v="' + k + '"]');
-    if (!s) return;
-    var v = S[k], m = v.m > 0 ? v.m : 0;
-    s.querySelector('.b1 i').style.width = (m ? Math.min(100, v.c / m * 100) : 0) + '%';
-    var b = s.querySelector('.b2 i');
-    if (b) b.style.width = (m ? Math.min(100, (v.x || 0) / m * 100) : 0) + '%';
-    s.classList.toggle('low', m > 0 && v.c / m <= 0.3);
-  }
-
-  function sync(k) {
-    var v = S[k];
-    ['c', 'm', 'x'].forEach(function (f) {
-      var e = document.querySelector('[data-set="' + k + '.' + f + '"]');
-      if (e && v[f] !== undefined && +e.value !== v[f]) e.value = v[f];
-    });
-    paint(k);
-    save();
-  }
-
-  function fix(k) {
-    var v = S[k];
-    v.m = Math.max(0, v.m || 0);
-    v.c = Math.max(0, Math.min(v.c || 0, v.m));
-    if (k === 'hp') v.x = Math.max(0, v.x || 0);
-    sync(k);
-  }
-
-  function amt(k) {
-    var e = document.querySelector('[data-amt="' + k + '"]');
-    return Math.max(1, parseInt(e && e.value, 10) || 1);
-  }
-
-  function renderNav() {
-    if (!nv) return;
-    if (!ME) {
-      nv.hidden = true;
-      return;
-    }
-    nv.hidden = false;
-    var isMaster = ME.role === 'master';
-    nv.innerHTML =
-      '<span class="tag">' + (isMaster ? '👑 Mestre' : '🗡️ ' + esc(ME.name)) + '</span>' +
-      '<button class="bt ' + (adm === 0 ? 'on' : '') + '" data-act="nav-sheet">' + (isMaster ? '📜 Fichas' : '📜 Minha Ficha') + '</button>' +
-      (isMaster ? '<button class="bt ' + (adm === 1 ? 'on' : '') + '" data-act="nav-admin">👥 Gerenciar Jogadores</button>' : '') +
-      '<button class="bt" data-vtt-nav="table">🗺️ Mesa (Mapa)</button>' +
-      (isMaster ? '<button class="bt" data-vtt-nav="library">📚 Mapas &amp; NPCs</button>' : '') +
-      '<button class="bt" data-act="nav-logout">Sair</button>';
-  }
-
-  function renderSheetBar() {
-    if (!sbar) return;
-    if (!ME || adm !== 0 || !DATA.length) {
-      sbar.hidden = true;
-      return;
-    }
-    sbar.hidden = false;
-    var isMaster = ME.role === 'master';
-    sbar.innerHTML =
-      '<div class="tabs-row">' +
-      (isMaster
-        ? DATA.map(function (p) {
-            return '<button class="bt ' + (p.id === cid ? 'on' : '') + '" data-act="sel-player" data-id="' + p.id + '">' + esc((p.sheet && p.sheet.name) || p.name) + '</button>';
-          }).join('')
-        : '<span class="tag">Registro de ' + esc(ME.name) + '</span>') +
-      (S.lock ? '<span class="tag">🔒 Atributos Travados</span>' : '') +
-      '</div>' +
-      '<div class="tabs-row">' +
-      '<span class="sync-pill"><span class="sync-dot" id="sync-dot"></span><span id="sync-txt">Salvo no servidor</span></span>' +
-      (isMaster ? '<button class="bt" data-act="toggle-lock">' + (S.lock ? '🔓 Destravar' : '🔒 Travar') + '</button>' : '') +
-      '<button class="bt" data-act="save-now">Salvar Agora</button>' +
-      '</div>';
-  }
-
-  function renderLogin(errMsg) {
-    if (nv) nv.hidden = true;
-    if (sbar) sbar.hidden = true;
-    document.getElementById('bgi').style.backgroundImage = '';
-    app.className = 'wrap single';
-    app.innerHTML =
-      '<section class="pn paper-pn stamp rise" style="max-width:420px; margin:12vh auto 0; padding:28px 24px;">' +
-      '<h2>' + I(P.cross, 'gw') + 'Acesso ao Grimório</h2>' +
-      '<p class="mu" style="margin:0 0 14px;">Informe seu código de acesso de jogador ou a chave do Mestre.</p>' +
-      '<form id="login-form" style="display:grid; gap:12px;">' +
-      '<div style="display:flex; gap:6px;">' +
-      '<input id="lk" type="password" autocomplete="current-password" placeholder="Código de acesso" required>' +
-      '<button type="button" class="bt x" id="pw-eye" title="Mostrar ou ocultar">👁️</button>' +
-      '</div>' +
-      '<button type="submit" class="bt">Entrar na Mesa</button>' +
-      '</form>' +
-      (errMsg ? '<p style="color:#8f111c; font-family:var(--tp); font-size:.86rem; margin:12px 0 0;">' + esc(errMsg) + '</p>' : '') +
-      '</section>';
-
-    var lk = document.getElementById('lk');
-    var eye = document.getElementById('pw-eye');
-    var form = document.getElementById('login-form');
-    lk.focus();
-    eye.onclick = function () { lk.type = lk.type === 'password' ? 'text' : 'password'; };
-    form.onsubmit = function (e) {
-      e.preventDefault();
-      var v = lk.value.trim();
-      if (!v) return;
-      KEY = v;
-      sessionStorage.setItem('fk', KEY);
-      boot();
-    };
-  }
-
-  function renderAdmin() {
-    renderSheetBar();
-    document.getElementById('bgi').style.backgroundImage = '';
-    app.className = 'wrap single';
-    app.innerHTML =
-      '<div class="adm-grid">' +
-      '<section class="pn paper-pn rise">' +
-      '<h2>' + I(P.cross, 'gw') + 'Novo Jogador</h2>' +
-      '<form id="adm-add-form" style="display:grid; gap:12px;">' +
-      '<div><label class="lab">Nome do Jogador</label><input id="adm-name" placeholder="Ex: Lucas" required></div>' +
-      '<div><label class="lab">Código de Acesso (PIN)</label><input id="adm-pin" placeholder="Ex: lucas123" required></div>' +
-      '<button type="submit" class="bt">Cadastrar Jogador</button>' +
-      '</form>' +
-      '</section>' +
-      '<section class="pn rise">' +
-      '<h2>' + I(P.skull, 'sw') + 'Jogadores da Mesa <small>' + DATA.length + '</small></h2>' +
-      (DATA.length
-        ? DATA.map(function (p) {
-            return '<div class="adm-row">' +
-              '<div><strong>' + esc(p.name) + '</strong> <span class="pin-tag">' + esc(p.pin || '—') + '</span></div>' +
-              '<div style="display:flex; gap:6px;">' +
-              '<button class="bt" data-act="open-player-sheet" data-id="' + p.id + '">Abrir Ficha</button>' +
-              '<button class="bt x" data-act="del-player" data-id="' + p.id + '" data-name="' + esc(p.name) + '" title="Remover">×</button>' +
-              '</div>' +
-              '</div>';
-          }).join('')
-        : '<p class="mu">Nenhum jogador cadastrado ainda.</p>') +
-      '</section>' +
-      '</div>';
-
-    document.getElementById('adm-add-form').onsubmit = function (e) {
-      e.preventDefault();
-      var name = document.getElementById('adm-name').value.trim();
-      var pin = document.getElementById('adm-pin').value.trim();
-      if (!name || !pin) return;
-      api('players', 'POST', { name: name, pin: pin }).then(function () {
-        toast('Jogador cadastrado!');
-        loadState();
-      }).catch(function (err) { toast(err.message); });
-    };
-  }
-
-  function render() {
-    if (!ME) return;
-    if (adm === 1 && ME.role === 'master') {
-      renderAdmin();
-      return;
-    }
-
-    var isMaster = ME.role === 'master';
-    if (!DATA.length) {
-      renderSheetBar();
-      app.className = 'wrap single';
-      app.innerHTML =
-        '<section class="pn paper-pn stamp rise" style="max-width:480px; margin:8vh auto 0; text-align:center; padding:30px;">' +
-        '<h2>Nenhum Registro Encontrado</h2>' +
-        '<p class="mu">' + (isMaster ? 'Cadastre os jogadores para liberar as fichas da mesa.' : 'Aguarde o Mestre liberar sua ficha.') + '</p>' +
-        (isMaster ? '<p><button class="bt" data-act="nav-admin">Cadastrar Jogadores</button></p>' : '') +
-        '</section>';
-      return;
-    }
-
-    var entry = DATA.find(function (p) { return p.id === cid; }) || DATA[0];
-    cid = entry.id;
-    S = normalizeSheet(entry.sheet, entry.name);
-    entry.sheet = S;
-    var lockedForPlayer = !isMaster && !!S.lock;
-
-    renderSheetBar();
-    app.className = 'wrap';
-
-    var n = 0;
-    var d = function () { return ' style="--d:' + (0.05 + n++ * 0.06).toFixed(2) + 's"'; };
-    document.getElementById('bgi').style.backgroundImage = S.bg ? 'url("' + String(S.bg).replace(/"/g, '%22') + '")' : '';
-
-    var hero =
-      '<header class="pn hd rise"' + d() + '>' +
-      '<div class="av" data-act="img" data-p="avatar" role="button" tabindex="0" aria-label="Trocar retrato">' +
-      imgOr(S.avatar, 'skull', 'Retrato', 'sw') +
-      '<span class="ov">Trocar imagem</span>' +
-      '</div>' +
-      '<div class="hi">' +
-      '<input class="nm" data-set="name" value="' + esc(S.name) + '" placeholder="Nome do personagem" aria-label="Nome">' +
-      '<div class="sub"><input data-set="title" value="' + esc(S.title) + '" placeholder="Ocupação, classe ou título" aria-label="Título"></div>' +
-      '<div class="mt"><span>“</span><input data-set="motto" value="' + esc(S.motto) + '" placeholder="Uma frase que o define" aria-label="Frase"><span>”</span></div>' +
-      '</div>' +
-      '</header>';
-
-    var ban =
-      '<section class="pn bn rise"' + d() + ' data-act="img" data-p="banner" role="button" tabindex="0" aria-label="Trocar banner">' +
-      (S.banner ? '<img src="' + esc(S.banner) + '" alt="">' : '<div class="ph"><div>Clique para adicionar um banner<br><small>png, jpg ou gif</small></div></div>') +
-      '<span class="ov">Trocar banner</span>' +
-      '</section>';
-
-    var tabs = ['Tudo'].concat(TN).map(function (t) {
-      return '<button class="' + (fl === t ? 'on' : '') + '" data-act="fl" data-t="' + t + '">' + t + '</button>';
-    }).join('');
-
-    var tiles = S.items.map(function (s, i) {
-      if (fl !== 'Tudo' && s.t !== fl) return '';
-      return '<button class="tile pop' + (+s.q <= 0 ? ' z' : '') + '" style="--tc:' + (TY[s.t] || TY.Outro) + ';--d:' + (i * 0.04).toFixed(2) + 's" data-act="open" data-i="' + i + '">' +
-        '<span class="im">' + imgOr(s.img, TIC[s.t] || 'dia', s.n) + (s.dm ? '<b class="dm">' + esc(s.dm) + '</b>' : '') + '</span>' +
-        (+s.q !== 1 ? '<b class="q">×' + (+s.q || 0) + '</b>' : '') +
-        '<span class="tn">' + esc(s.n || 'Sem nome') + '</span>' +
-        '</button>';
-    }).join('');
-
-    var inv =
-      '<section class="pn rise"' + d() + '>' +
-      '<h2>' + I(P.cross, 'gw') + 'Inventário <small>' + S.items.length + '</small></h2>' +
-      '<div class="tabs">' + tabs + '</div>' +
-      '<div class="ig">' + tiles + '<button class="tile add" data-act="addItem" style="--tc:#7a5a58"><span class="im">+</span><span class="tn">Novo item</span></button></div>' +
-      '</section>';
-
-    var K = S.skills.length
-      ? S.skills.map(function (s, i) {
-          return '<div class="sk">' +
-            '<div class="si" data-act="img" data-p="skills.' + i + '.img" role="button" tabindex="0" aria-label="Trocar ícone">' + imgOr(s.img, 'sig', s.n, 'sg') + '</div>' +
-            '<div class="sb">' +
-            '<div class="r2">' +
-            '<input data-set="skills.' + i + '.n" value="' + esc(s.n) + '" placeholder="Nome da habilidade" aria-label="Nome">' +
-            '<input data-set="skills.' + i + '.dm" value="' + esc(s.dm) + '" placeholder="Dano" aria-label="Dano">' +
-            '</div>' +
-            '<textarea rows="2" data-set="skills.' + i + '.d" placeholder="O que faz e como funciona" aria-label="Descrição">' + esc(s.d) + '</textarea>' +
-            '</div>' +
-            '<div class="sr">' +
-            '<label class="cs">Custo <input type="number" min="0" data-set="skills.' + i + '.c" value="' + (s.c || 0) + '" aria-label="Custo"></label>' +
-            '<button class="bt x" data-act="roll-dm" data-i="' + i + '" title="Rolar dano">🎲</button>' +
-            '<button class="bt" data-act="use" data-i="' + i + '">Usar</button>' +
-            '<button class="bt x" data-act="delSk" data-i="' + i + '" aria-label="Remover habilidade">×</button>' +
-            '</div>' +
-            '</div>';
-        }).join('')
-      : '<p class="mu">Nenhuma habilidade ainda.</p>';
-
-    var sk =
-      '<section class="pn rise"' + d() + '>' +
-      '<h2>' + I(P.sig, 'sg') + 'Habilidades</h2>' +
-      K +
-      '<p><button class="bt" data-act="addSk">Nova habilidade</button></p>' +
-      '</section>';
-
-    var side =
-      '<aside class="col">' +
-      '<section class="pn rise"' + d() + '>' +
-      '<h2>' + I(P.skull, 'sw') + 'Atributos</h2>' +
-      S.attrs.map(function (a, i) {
-        return '<div class="at">' +
-          '<input class="an" data-set="attrs.' + i + '.0" value="' + esc(a[0]) + '" aria-label="Nome do atributo" ' + (lockedForPlayer ? 'disabled' : '') + '>' +
-          modH(i, a[1]) +
-          '<input class="vl" type="number" data-set="attrs.' + i + '.1" value="' + a[1] + '" aria-label="' + esc(a[0]) + '" ' + (lockedForPlayer ? 'disabled' : '') + '>' +
-          (lockedForPlayer ? '' : '<button class="bt x" data-act="delAt" data-i="' + i + '" aria-label="Remover atributo">×</button>') +
-          '</div>';
-      }).join('') +
-      moveRow() +
-      '<p class="hint mu">O número ao lado de cada atributo é a vantagem (+) ou a desvantagem (−) que ele dá.</p>' +
-      (lockedForPlayer ? '' : '<p><button class="bt" data-act="addAt">Novo atributo</button></p>') +
-      '</section>' +
-      '<section class="pn rise"' + d() + '>' +
-      '<h2>' + I(P.drop, 'gw') + 'Anotações</h2>' +
-      '<textarea rows="9" data-set="notes" placeholder="Escreva o que quiser aqui." aria-label="Anotações">' + esc(S.notes) + '</textarea>' +
-      '</section>' +
-      (isMaster
-        ? '<section class="pn rise"' + d() + '>' +
-          '<h2>' + I(P.eye, 'ey') + 'Segredos do Mestre</h2>' +
-          '<textarea rows="5" data-set="mnotes" placeholder="Anotações ocultas do jogador..." aria-label="Segredos do Mestre">' + esc(S.mnotes) + '</textarea>' +
-          '</section>'
-        : '') +
-      '</aside>';
-
-    var ft =
-      '<footer class="ft mu">' +
-      '<button class="bt" data-act="img" data-p="bg">Plano de fundo</button>' +
-      (S.bg ? '<button class="bt" data-act="rmBg">Remover fundo</button>' : '') +
-      '<button class="bt" data-act="save-now">Salvar agora</button>' +
-      '<span>Sincronizado automaticamente com o servidor.</span>' +
-      '</footer>';
-
-    app.innerHTML = '<div class="col">' + hero + ban + '<div class="vts">' + vital('hp', d()) + vital('st', d()) + '</div>' + inv + sk + '</div>' + side + ft;
-
-    setTimeout(function () {
-      paint('hp');
-      paint('st');
-    }, booted ? 0 : 350);
-
-    if (!booted) {
-      booted = 1;
-      setTimeout(function () { app.classList.add('booted'); }, 1600);
+      saveTimer = setTimeout(flushSave, 650);
     }
   }
 
-  function openItem(i) {
-    oi = i;
-    var s = S.items[i], p = 'items.' + i;
-    md.innerHTML =
-      '<div class="box pn">' +
-      '<button class="bt x cl" data-act="close" aria-label="Fechar">×</button>' +
-      '<div class="mrow">' +
-      '<div class="mimg" data-act="img" data-p="' + p + '.img" role="button" tabindex="0" aria-label="Trocar imagem">' +
-      imgOr(s.img, TIC[s.t] || 'dia', s.n) +
-      '<span class="ov">Trocar imagem</span>' +
-      '</div>' +
-      '<div class="mf">' +
-      '<input class="mn" data-set="' + p + '.n" value="' + esc(s.n) + '" placeholder="Nome do item" aria-label="Nome do item">' +
-      '<select data-set="' + p + '.t" aria-label="Tipo">' + TN.map(function (t) { return '<option' + (t === s.t ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select>' +
-      '<div class="qty"><button class="bt" data-act="q" data-n="-1" aria-label="Menos">−</button><input type="number" min="0" data-set="' + p + '.q" value="' + (+s.q || 0) + '" aria-label="Quantidade"><button class="bt" data-act="q" data-n="1" aria-label="Mais">+</button></div>' +
-      '</div>' +
-      '</div>' +
-      '<div class="r2" style="grid-template-columns:1fr 1.6fr">' +
-      '<input data-set="' + p + '.dm" value="' + esc(s.dm) + '" placeholder="Dano" aria-label="Dano">' +
-      '<input data-set="' + p + '.dt" value="' + esc(s.dt) + '" placeholder="Tipo, alcance ou efeito do dano" aria-label="Tipo de dano">' +
-      '</div>' +
-      '<textarea rows="4" data-set="' + p + '.d" placeholder="Descrição" aria-label="Descrição">' + esc(s.d) + '</textarea>' +
-      '<div class="ctl">' + (s.dm ? '<button class="bt" data-act="roll-item">🎲 Rolar dano</button>' : '') + (s.img ? '<button class="bt" data-act="rmImg">Remover imagem</button>' : '') + '<button class="bt" data-act="delItem">Excluir item</button></div>' +
-      '</div>';
-    requestAnimationFrame(function () { md.classList.add('on'); });
-  }
-
-  function closeItem() {
-    if (oi < 0) return;
-    oi = -1;
-    md.classList.remove('on');
-    flush(false);
-    render();
-  }
-
-  function optimizeAndApplyImage(file, targetPath) {
-    var r = new FileReader();
-    r.onload = function () {
-      if (file.type === 'image/gif' && file.size < 450000) {
-        setPath(targetPath, r.result);
-        flush(false);
-        render();
-        if (oi >= 0) openItem(oi);
-        return;
-      }
-      var img = new Image();
-      img.onload = function () {
-        var maxDim = targetPath === 'bg' ? 1280 : targetPath === 'banner' ? 1000 : 320;
-        var ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
-        var w = Math.max(1, Math.round(img.width * ratio));
-        var h = Math.max(1, Math.round(img.height * ratio));
-        var canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-        var dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-        setPath(targetPath, dataUrl);
-        flush(false);
-        render();
-        if (oi >= 0) openItem(oi);
-      };
-      img.onerror = function () { toast('Não foi possível processar essa imagem.'); };
-      img.src = r.result;
-    };
-    r.onerror = function () { toast('Não foi possível ler essa imagem.'); };
-    r.readAsDataURL(file);
-  }
-
-  if (pick) {
-    pick.addEventListener('change', function () {
-      var f = pick.files && pick.files[0], p = pend;
-      pick.value = '';
-      pend = null;
-      if (!f || !p) return;
-      if (f.size > 10e6) {
-        toast('Imagem muito grande (máximo 10 MB).');
-        return;
-      }
-      optimizeAndApplyImage(f, p);
-    });
-  }
-
-  function rollDamage(expression, label) {
-    var text = String(expression || '').replace(/\s+/g, '');
-    if (!/^\d{0,2}d\d{1,3}([+-]\d{1,3})?$/i.test(text)) {
-      toast('Dano inválido. Use algo como 1d8+2.');
-      return;
-    }
-    if (window.Play) {
-      window.Play.roll({ expr: text, label: (S.name || 'Personagem') + ' · ' + (label || 'Dano') });
-    }
-  }
-
-  document.addEventListener('input', function (e) {
-    var t = e.target, p = t.dataset && t.dataset.set;
+  async function flushSave() {
+    if (!dirty || saving) return;
+    const p = activePlayer();
     if (!p) return;
-    var v = t.value;
-    if (t.type === 'number') {
-      v = parseFloat(v);
-      if (isNaN(v) || (v < 0 && !/^attrs/.test(p))) v = 0;
+    clearTimeout(saveTimer);
+    dirty = false;
+    saving = true;
+    setSyncIndicator('saving');
+
+    try {
+      await App.api('sheet/' + encodeURIComponent(p.id), 'PUT', p.sheet);
+      setSyncIndicator('saved');
+      App.Sync.forceRefresh(false);
+    } catch (err) {
+      dirty = true;
+      setSyncIndicator('error');
+      App.toast(err.message || 'Erro ao salvar ficha.', 'err');
+    } finally {
+      saving = false;
+      if (dirty) scheduleSave(false);
     }
-    setPath(p, v);
-    save();
-    var m = /^(hp|st)\.[cmx]$/.exec(p);
-    if (m) fix(m[1]);
-    m = /^attrs\.(\d+)\.1$/.exec(p);
-    if (m) {
-      var el = document.querySelector('[data-mod="' + m[1] + '"]');
-      if (el) {
-        var q = mod(v);
-        el.textContent = sg(q);
-        el.className = 'mod ' + (q > 0 ? 'pos' : q < 0 ? 'neg' : '');
-      }
-    }
-  });
-
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') closeItem();
-    else if (e.key === 'Enter' && e.target.getAttribute && e.target.getAttribute('role') === 'button') e.target.click();
-  });
-
-  document.addEventListener('click', function (e) {
-    var b = e.target.closest('[data-act]');
-    if (!b) return;
-    if (b === md && e.target !== md) return;
-    var a = b.dataset.act, i = +b.dataset.i, k = b.dataset.k, v, n;
-
-    switch (a) {
-      case 'nav-sheet':
-        adm = 0;
-        renderNav();
-        render();
-        break;
-      case 'nav-admin':
-        adm = 1;
-        renderNav();
-        renderAdmin();
-        break;
-      case 'nav-logout':
-        sessionStorage.removeItem('fk');
-        KEY = '';
-        ME = null;
-        renderLogin();
-        break;
-      case 'sel-player':
-        flush(false);
-        cid = b.dataset.id;
-        render();
-        break;
-      case 'open-player-sheet':
-        cid = b.dataset.id;
-        adm = 0;
-        renderNav();
-        render();
-        break;
-      case 'toggle-lock':
-        S.lock = !S.lock;
-        flush(false);
-        render();
-        toast(S.lock ? 'Atributos travados.' : 'Atributos destravados.');
-        break;
-      case 'save-now':
-        flush(true);
-        break;
-      case 'del-player':
-        if (!confirm('Remover "' + b.dataset.name + '" e apagar sua ficha?')) return;
-        api('players/' + b.dataset.id, 'DELETE').then(function () {
-          toast('Jogador removido.');
-          loadState();
-        }).catch(function (err) { toast(err.message); });
-        break;
-      case 'img':
-        pend = b.dataset.p;
-        pick.click();
-        break;
-      case 'dmg':
-        v = S[k];
-        n = amt(k);
-        if (k === 'hp' && v.x > 0) {
-          var ab = Math.min(v.x, n);
-          v.x -= ab;
-          n -= ab;
-        }
-        v.c = Math.max(0, v.c - n);
-        sync(k);
-        break;
-      case 'heal':
-        v = S[k];
-        v.c = Math.min(v.m, v.c + amt(k));
-        sync(k);
-        break;
-      case 'xtra':
-        S.hp.x = (S.hp.x || 0) + amt('hp');
-        sync('hp');
-        break;
-      case 'fl':
-        fl = b.dataset.t;
-        render();
-        break;
-      case 'open':
-        openItem(i);
-        break;
-      case 'addItem':
-        S.items.push({ n: '', q: 1, t: 'Outro', d: '', dm: '', dt: '' });
-        save();
-        render();
-        openItem(S.items.length - 1);
-        break;
-      case 'close':
-        closeItem();
-        break;
-      case 'q':
-        v = S.items[oi];
-        v.q = Math.max(0, (+v.q || 0) + (+b.dataset.n));
-        md.querySelector('[data-set$=".q"]').value = v.q;
-        save();
-        break;
-      case 'rmImg':
-        delete S.items[oi].img;
-        save();
-        render();
-        openItem(oi);
-        break;
-      case 'delItem':
-        S.items.splice(oi, 1);
-        oi = -1;
-        md.classList.remove('on');
-        flush(false);
-        render();
-        break;
-      case 'addSk':
-        S.skills.push({ n: '', c: 0, dm: '', d: '', img: '' });
-        save();
-        render();
-        break;
-      case 'delSk':
-        S.skills.splice(i, 1);
-        save();
-        render();
-        break;
-      case 'addAt':
-        S.attrs.push(['', 0]);
-        save();
-        render();
-        break;
-      case 'delAt':
-        S.attrs.splice(i, 1);
-        save();
-        render();
-        break;
-      case 'use':
-        v = S.skills[i];
-        n = +v.c || 0;
-        if (S.st.c < n) {
-          toast('Não há ' + (S.st.n || 'Stamina') + ' suficiente para ' + (v.n || 'a habilidade') + '.');
-          break;
-        }
-        S.st.c -= n;
-        sync('st');
-        toast('Usou ' + (v.n || 'habilidade') + (n ? ' (−' + n + ')' : ''));
-        break;
-      case 'roll-attr':
-        n = mod(S.attrs[i][1]);
-        if (window.Play) {
-          window.Play.roll({ expr: '1d20' + (n ? sg(n) : ''), label: (S.name || 'Personagem') + ' · ' + (S.attrs[i][0] || 'Atributo') });
-        }
-        break;
-      case 'roll-dm':
-        rollDamage(S.skills[i].dm, S.skills[i].n);
-        break;
-      case 'roll-item':
-        rollDamage(S.items[oi].dm, S.items[oi].n);
-        break;
-      case 'rmBg':
-        S.bg = '';
-        flush(false);
-        render();
-        break;
-    }
-  });
-
-  function loadState() {
-    api('sheets').then(function (r) {
-      DATA = (r.players || []).map(function (p) {
-        return Object.assign({}, p, { sheet: normalizeSheet(p.sheet, p.name) });
-      });
-      if (DATA.length && !DATA.some(function (p) { return p.id === cid; })) {
-        cid = DATA[0].id;
-      }
-      renderNav();
-      render();
-    }).catch(function (err) { toast(err.message); });
   }
 
-  function boot() {
-    if (!KEY) {
+  // ── Upload de Imagem via #pick ────────────────────────────────────────────
+  function pickImage(opts, cb) {
+    pickCallback = { opts: opts || {}, cb: cb };
+    const input = $('pick');
+    if (!input) return;
+    input.value = '';
+    input.click();
+  }
+
+  $('pick').addEventListener('change', async function (e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file || !pickCallback) return;
+    const task = pickCallback;
+    pickCallback = null;
+    try {
+      App.toast('Enviando imagem...');
+      const url = await App.uploadImage(file, task.opts);
+      task.cb(url);
+      App.toast('Imagem salva!', 'ok');
+    } catch (err) {
+      App.toast(err.message || 'Falha no envio da imagem.', 'err');
+    }
+  });
+
+  // ── Login & Carregamento Inicial ──────────────────────────────────────────
+  function renderLogin(errorMsg) {
+    const sb = $('sheet-bar');
+    if (sb) sb.hidden = true;
+    const app = $('app');
+    app.className = 'wrap single';
+    applyBackground('');
+
+    app.innerHTML =
+      '<div class="pn paper-pn stamp rise" style="max-width:440px;margin:clamp(24px,10vh,90px) auto;width:100%;padding:26px 28px">' +
+      '<h2>' + ICONS.sigil + ' Mesa &amp; Grimório</h2>' +
+      '<p class="mu" style="margin:0 0 16px">Informe o código do Mestre ou o código do seu personagem para entrar na sessão.</p>' +
+      '<form id="login-form" style="display:grid;gap:14px">' +
+      '<div>' +
+      '<label class="lab" for="login-key">Código de Acesso</label>' +
+      '<input id="login-key" type="password" autocomplete="current-password" placeholder="Digite seu PIN ou senha do Mestre" required autofocus>' +
+      '</div>' +
+      '<label class="remember-row"><input type="checkbox" id="login-remember" checked> Manter conectado neste dispositivo</label>' +
+      (errorMsg ? '<p style="margin:0;color:#85101b;font-weight:600">' + App.esc(errorMsg) + '</p>' : '') +
+      '<button type="submit" class="bt gold" style="width:100%">Entrar na Mesa</button>' +
+      '</form>' +
+      '</div>';
+
+    const form = $('login-form');
+    if (form) {
+      form.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        const keyInput = $('login-key');
+        const remInput = $('login-remember');
+        const key = (keyInput && keyInput.value || '').trim();
+        if (!key) return;
+        App.setKey(key, Boolean(remInput && remInput.checked));
+        await bootSession(true);
+      });
+    }
+  }
+
+  async function loadSheets() {
+    const res = await App.api('sheets', 'GET');
+    players = (res.players || []).map(function (p) {
+      return {
+        id: p.id,
+        name: p.name,
+        pin: p.pin,
+        sheet: normalizeSheet(p.sheet, p.name)
+      };
+    });
+    if (!players.some(function (p) { return p.id === activeId; })) {
+      activeId = players[0] ? players[0].id : '';
+    }
+  }
+
+  async function bootSession(fromLogin) {
+    if (!App.getKey()) {
       renderLogin();
       return;
     }
-    api('me').then(function (m) {
-      ME = m;
-      loadState();
-    }).catch(function () {
-      ME = null;
-      sessionStorage.removeItem('fk');
-      KEY = '';
-      renderLogin('Código inválido ou sessão expirada.');
+    try {
+      const me = await App.api('me', 'GET');
+      App.setUser(me);
+      await loadSheets();
+      App.Sync.start();
+      App.setView(App.getView() || 'sheet', { force: true });
+      if (fromLogin) {
+        App.toast(me.role === 'master' ? 'Bem-vindo, Mestre!' : 'Bem-vindo, ' + me.name + '!', 'ok');
+      }
+    } catch (err) {
+      App.clearKey();
+      App.setUser(null);
+      renderLogin(err.message || 'Código inválido.');
+    }
+  }
+
+  // ── Barra de Seleção de Fichas ────────────────────────────────────────────
+  function renderSheetBar() {
+    const sb = $('sheet-bar');
+    if (!sb) return;
+    if (!App.getUser() || App.getView() !== 'sheet') {
+      sb.hidden = true;
+      return;
+    }
+    sb.hidden = false;
+
+    const p = activePlayer();
+    const tabsHtml = App.isMaster()
+      ? players.map(function (pl) {
+          const on = pl.id === (p && p.id) ? 'on' : '';
+          return '<button type="button" class="bt sm ' + on + '" data-sel-player="' + App.esc(pl.id) + '">' + App.esc(pl.sheet.name || pl.name) + '</button>';
+        }).join('')
+      : '<span class="tag">' + App.esc((p && p.sheet.name) || App.getUser().name) + '</span>';
+
+    sb.innerHTML =
+      '<div class="tabs-row">' + (tabsHtml || '<span class="mu">Nenhum jogador cadastrado ainda.</span>') + '</div>' +
+      '<div class="sync-pill"><span class="sync-dot ' + (dirty ? 'pending' : '') + '" id="sheet-sync-dot"></span><span id="sheet-sync-txt">' + (dirty ? 'Alterações pendentes...' : 'Salvo na nuvem') + '</span></div>';
+  }
+
+  // ── Renderização da Ficha Principal ───────────────────────────────────────
+  function pct(cur, max) {
+    if (max <= 0) return 0;
+    return App.clamp(Math.round((cur / max) * 100), 0, 100);
+  }
+
+  function renderVitalCard(key, vital, isHp) {
+    const p = pct(vital.c, vital.m);
+    const low = isHp && vital.m > 0 && (vital.c / vital.m) <= 0.25 ? ' low' : '';
+    const extraPct = isHp && vital.m > 0 ? App.clamp(Math.round(((vital.x || 0) / vital.m) * 100), 0, 100) : 0;
+
+    return (
+      '<div class="pn rise' + low + '" data-v="' + key + '" id="vital-' + key + '">' +
+      '<h2>' + (isHp ? ICONS.heart : ICONS.flame) +
+      '<input class="vn" data-bind="' + key + '.n" value="' + App.esc(vital.n) + '" aria-label="Nome do recurso">' +
+      '</h2>' +
+      (isHp ? '<svg class="ecg" viewBox="0 0 180 20" preserveAspectRatio="none"><polyline points="0,12 45,12 56,12 63,3 71,19 79,10 86,12 180,12"/></svg>' : '') +
+      '<div class="nums">' +
+      '<input type="number" data-bind="' + key + '.c" value="' + vital.c + '" aria-label="' + App.esc(vital.n) + ' atual">' +
+      '<span>/</span>' +
+      '<input type="number" min="1" data-bind="' + key + '.m" value="' + vital.m + '" aria-label="' + App.esc(vital.n) + ' máximo">' +
+      '</div>' +
+      '<div class="bar"><i id="bar-' + key + '" style="width:' + p + '%"></i></div>' +
+      (isHp
+        ? '<div class="xr"><label>Escudo / PV Temp <input type="number" min="0" data-bind="hp.x" value="' + (vital.x || 0) + '"></label>' +
+          '<div class="bar b2"><i id="bar-hp-x" style="width:' + extraPct + '%"></i></div></div>'
+        : '') +
+      '<div class="ctl">' +
+      '<button type="button" class="bt sm" data-vdelta="' + key + ':-5">-5</button>' +
+      '<button type="button" class="bt sm" data-vdelta="' + key + ':-1">-1</button>' +
+      '<button type="button" class="bt sm" data-vdelta="' + key + ':1">+1</button>' +
+      '<button type="button" class="bt sm" data-vdelta="' + key + ':5">+5</button>' +
+      '<button type="button" class="bt sm" data-vfull="' + key + '" title="Restaurar ao máximo">Full</button>' +
+      '</div>' +
+      '</div>'
+    );
+  }
+
+  function renderInvGridHtml(sheet) {
+    const items = (sheet.inv || []).filter(function (it) {
+      return invTab === 'all' || it.t === invTab;
     });
+
+    const tiles = items.map(function (it) {
+      const meta = ITEM_TYPES[it.t] || ITEM_TYPES.item;
+      const zero = it.q <= 0 ? ' z' : '';
+      return (
+        '<button type="button" class="tile' + zero + '" style="--tc:' + meta.color + '" data-open-item="' + App.esc(it.id) + '">' +
+        '<span class="im">' +
+        (it.img ? '<img src="' + App.esc(it.img) + '" alt="">' : ICONS[meta.icon]) +
+        '<span class="q">×' + it.q + '</span>' +
+        (it.dm ? '<span class="dm">' + App.esc(it.dm) + '</span>' : '') +
+        '</span>' +
+        '<span class="tn">' + App.esc(it.n) + '</span>' +
+        '</button>'
+      );
+    }).join('');
+
+    return tiles +
+      '<button type="button" class="tile add" style="--tc:#c9a24f" data-act="add-item">' +
+      '<span class="im">+</span>' +
+      '<span class="tn">Novo Item</span>' +
+      '</button>';
   }
 
-  var cv = document.getElementById('cv'), cx = cv.getContext('2d'), W, H, M = [], rm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  function mk(i) { return { x: Math.random() * W, y: i ? Math.random() * H : H + 8, r: 0.6 + Math.random() * 1.6, v: 0.15 + Math.random() * 0.4, p: Math.random() * 6.28, a: 0.2 + Math.random() * 0.4 }; }
-  function sz() {
-    var r = devicePixelRatio || 1;
-    W = innerWidth;
-    H = innerHeight;
-    cv.width = W * r;
-    cv.height = H * r;
-    cx.setTransform(r, 0, 0, r, 0, 0);
-    M = [];
-    for (var i = 0; i < Math.min(45, W * H / 26000); i++) M.push(mk(1));
+  function renderSkillsHtml(sheet) {
+    if (!sheet.skills || !sheet.skills.length) {
+      return '<p class="mu" style="margin:4px 0 10px">Nenhuma habilidade registrada. Clique em "+ Habilidade" para criar.</p>';
+    }
+    return sheet.skills.map(function (sk, idx) {
+      return (
+        '<div class="sk" data-sk-idx="' + idx + '">' +
+        '<button type="button" class="si" data-act="skill-img" data-idx="' + idx + '" title="Trocar ícone">' +
+        (sk.img ? '<img src="' + App.esc(sk.img) + '" alt="">' : ICONS.sigil) +
+        '</button>' +
+        '<div class="sb">' +
+        '<div class="r2">' +
+        '<input data-sk="' + idx + ':n" value="' + App.esc(sk.n) + '" placeholder="Nome da habilidade">' +
+        '<input data-sk="' + idx + ':dmg" value="' + App.esc(sk.dmg) + '" placeholder="Ex: 2d6+3">' +
+        '</div>' +
+        '<textarea rows="2" data-sk="' + idx + ':d" placeholder="Efeito, alcance e descrição...">' + App.esc(sk.d) + '</textarea>' +
+        '</div>' +
+        '<div class="sr">' +
+        '<label class="cs">Custo <input type="number" min="0" data-sk="' + idx + ':cost" value="' + sk.cost + '"></label>' +
+        '<div style="display:flex;gap:5px">' +
+        '<button type="button" class="bt sm gold" data-act="use-skill" data-idx="' + idx + '" title="Gastar stamina e rolar se houver dados">Usar</button>' +
+        '<button type="button" class="bt sm x" data-act="del-skill" data-idx="' + idx + '" title="Remover habilidade">×</button>' +
+        '</div>' +
+        '</div>' +
+        '</div>'
+      );
+    }).join('');
   }
-  function fr(t) {
-    cx.clearRect(0, 0, W, H);
-    M.forEach(function (m) {
-      m.y -= m.v;
-      m.x += Math.sin(t / 1700 + m.p) * 0.3;
-      if (m.y < -8) Object.assign(m, mk(0));
-      cx.fillStyle = 'rgba(226,58,70,' + (m.a * (0.5 + 0.5 * Math.sin(t / 800 + m.p)) * Math.min(1, m.y / H + 0.2)).toFixed(3) + ')';
-      cx.beginPath();
-      cx.arc(m.x, m.y, m.r, 0, 6.283);
-      cx.fill();
+
+  function renderAttrsHtml(sheet) {
+    const locked = isLockedForMe(sheet);
+    return (sheet.attrs || []).map(function (pair, idx) {
+      const name = pair[0];
+      const val = Number(pair[1]) || 0;
+      const mod = App.attrMod(val);
+      const cls = mod > 0 ? 'pos' : (mod < 0 ? 'neg' : '');
+      return (
+        '<div class="at" data-at-idx="' + idx + '">' +
+        '<input class="an" data-at="' + idx + ':0" value="' + App.esc(name) + '"' + (locked ? ' disabled' : '') + '>' +
+        '<button type="button" class="mod ' + cls + '" data-act="roll-attr" data-idx="' + idx + '" title="Clique para rolar 1d20 ' + App.formatSigned(mod) + '">' + App.formatSigned(mod) + '</button>' +
+        '<input type="number" class="vl" data-at="' + idx + ':1" value="' + val + '"' + (locked ? ' disabled' : '') + '>' +
+        (locked ? '' : '<button type="button" class="bt sm x" data-act="del-attr" data-idx="' + idx + '" title="Remover atributo">×</button>') +
+        '</div>'
+      );
+    }).join('');
+  }
+
+  function renderSheetView() {
+    renderSheetBar();
+    const app = $('app');
+    const p = activePlayer();
+
+    if (!p) {
+      app.className = 'wrap single';
+      app.innerHTML =
+        '<div class="pn paper-pn" style="text-align:center;padding:34px">' +
+        '<h2>' + ICONS.scroll + ' Nenhum Jogador Cadastrado</h2>' +
+        '<p class="mu">Vá até a aba <strong>Jogadores</strong> para criar os personagens da campanha e seus códigos de acesso.</p>' +
+        (App.isMaster() ? '<button type="button" class="bt gold" data-nav="admin">Ir para Jogadores</button>' : '') +
+        '</div>';
+      return;
+    }
+
+    const s = p.sheet;
+    const locked = isLockedForMe(s);
+    const autoInit = computeAutoInit(s);
+    applyBackground(s.bg);
+
+    app.className = 'wrap';
+    app.innerHTML =
+      '<div class="col">' +
+      // 1. Cabeçalho
+      '<section class="pn hd rise">' +
+      '<button type="button" class="av" data-act="pick-avatar" title="Trocar retrato">' +
+      (s.avatar ? '<img src="' + App.esc(s.avatar) + '" alt="">' : ICONS.user) +
+      '<span class="ov">Trocar retrato</span>' +
+      '</button>' +
+      '<div class="hi">' +
+      '<input class="nm" data-bind="name" value="' + App.esc(s.name) + '" placeholder="Nome do Personagem">' +
+      '<div class="sub"><input data-bind="sub" value="' + App.esc(s.sub) + '" placeholder="Classe, Origem ou Título"></div>' +
+      '<div class="mt"><span>Nível</span><input type="number" min="0" style="width:4.5rem" data-bind="level" value="' + s.level + '"' + (locked ? ' disabled' : '') + '></div>' +
+      '</div>' +
+      '</section>' +
+
+      // 2. Banner
+      '<section class="pn bn rise" data-act="pick-banner" role="button" tabindex="0" title="Clique para alterar a imagem do banner">' +
+      (s.banner
+        ? '<img src="' + App.esc(s.banner) + '" alt="Banner do personagem"><span class="ov">Trocar banner</span>'
+        : '<div class="ph"><span>Clique para adicionar uma imagem de cena ou brasão</span></div>') +
+      '</section>' +
+
+      // 3. Vitais (HP + Stamina)
+      '<section class="vts">' +
+      renderVitalCard('hp', s.hp, true) +
+      renderVitalCard('st', s.st, false) +
+      '</section>' +
+
+      // 4. Inventário
+      '<section class="pn wood-pn rise">' +
+      '<h2>' + ICONS.bag + ' Inventário <small id="inv-count">(' + s.inv.length + ')</small></h2>' +
+      '<div class="tabs" id="inv-tabs">' +
+      '<button type="button" class="' + (invTab === 'all' ? 'on' : '') + '" data-inv-tab="all">Todos</button>' +
+      Object.keys(ITEM_TYPES).map(function (k) {
+        return '<button type="button" class="' + (invTab === k ? 'on' : '') + '" data-inv-tab="' + k + '">' + ITEM_TYPES[k].label + '</button>';
+      }).join('') +
+      '</div>' +
+      '<div class="ig" id="inv-grid">' + renderInvGridHtml(s) + '</div>' +
+      '</section>' +
+
+      // 5. Habilidades
+      '<section class="pn paper-pn rise">' +
+      '<h2>' + ICONS.sigil + ' Habilidades &amp; Poderes ' +
+      '<button type="button" class="bt sm" data-act="add-skill" style="margin-left:auto">+ Habilidade</button>' +
+      '</h2>' +
+      '<div id="skills-list">' + renderSkillsHtml(s) + '</div>' +
+      '</section>' +
+      '</div>' +
+
+      // Coluna lateral (Atributos + Anotações)
+      '<aside class="col">' +
+      '<section class="pn rise">' +
+      '<h2>' + ICONS.eye + ' Atributos ' +
+      (locked ? '<small>🔒 Travado</small>' : '<button type="button" class="bt sm" data-act="add-attr" style="margin-left:auto">+</button>') +
+      '</h2>' +
+      '<div id="attrs-list">' + renderAttrsHtml(s) + '</div>' +
+      '<div class="combat-stats">' +
+      '<label class="stat-box"><span>DEFESA / CA</span><input type="number" data-bind="ac" value="' + s.ac + '"></label>' +
+      '<label class="stat-box" title="Deixe em branco para usar o modificador de Destreza (' + App.formatSigned(autoInit) + ')"><span>INICIATIVA</span><input type="number" data-bind="initBonus" value="' + (s.initBonus === '' ? '' : s.initBonus) + '" placeholder="' + App.formatSigned(autoInit) + '"></label>' +
+      '<label class="stat-box"><span>MOVIMENTO (m)</span><input type="number" step="0.5" min="1" data-bind="speed" value="' + s.speed + '"></label>' +
+      '</div>' +
+      '<p class="hint mu">Dica: clique no modificador de qualquer atributo para rolar <strong>1d20</strong> direto na mesa.</p>' +
+      '</section>' +
+
+      '<section class="pn paper-pn rise">' +
+      '<h2>' + ICONS.scroll + ' Diário &amp; Anotações</h2>' +
+      '<textarea rows="9" data-bind="notes" placeholder="História, pistas, contatos, objetivos...">' + App.esc(s.notes) + '</textarea>' +
+      (App.isMaster()
+        ? '<div style="margin-top:14px;padding-top:12px;border-top:1px dashed rgba(40,24,10,.35)">' +
+          '<label class="lab">👁️ Notas Secretas do Mestre (invisível ao jogador)</label>' +
+          '<textarea rows="4" data-bind="mnotes" placeholder="Segredos, maldições ocultas, ganchos de campanha...">' + App.esc(s.mnotes) + '</textarea>' +
+          '<label class="remember-row" style="margin-top:10px;color:#22150b"><input type="checkbox" data-bind-check="lock"' + (s.lock ? ' checked' : '') + '> Travar edição de atributos e nível para o jogador</label>' +
+          '</div>'
+        : '') +
+      '</section>' +
+      '</aside>' +
+
+      // Rodapé de utilidades da ficha
+      '<footer class="ft">' +
+      '<button type="button" class="bt sm" data-act="pick-bg">🖼️ Fundo da Ficha</button>' +
+      (s.bg ? '<button type="button" class="bt sm" data-act="clear-bg">Remover Fundo</button>' : '') +
+      '<button type="button" class="bt sm" data-act="toggle-sepia">' + (App.prefs.sepiaArt ? '🎨 Cores Originais' : '🕰️ Filtro Sépia') + '</button>' +
+      '<button type="button" class="bt sm" data-act="export-backup" style="margin-left:auto">⬇️ Backup JSON</button>' +
+      '<button type="button" class="bt sm" data-act="import-backup">⬆️ Restaurar JSON</button>' +
+      '</footer>';
+
+    app.classList.add('booted');
+  }
+
+  // ── Atualizações Cirúrgicas (Sem Reconstruir DOM nem Perder Foco) ─────────
+  function refreshVitalDom(key) {
+    const s = activeSheet();
+    if (!s) return;
+    const vital = s[key];
+    const card = $('vital-' + key);
+    const bar = $('bar-' + key);
+    if (bar) bar.style.width = pct(vital.c, vital.m) + '%';
+    if (card) {
+      const cInp = card.querySelector('input[data-bind="' + key + '.c"]');
+      const mInp = card.querySelector('input[data-bind="' + key + '.m"]');
+      if (cInp && document.activeElement !== cInp) cInp.value = vital.c;
+      if (mInp && document.activeElement !== mInp) mInp.value = vital.m;
+      if (key === 'hp') {
+        card.classList.toggle('low', vital.m > 0 && (vital.c / vital.m) <= 0.25);
+        const xBar = $('bar-hp-x');
+        if (xBar) xBar.style.width = (vital.m > 0 ? App.clamp(Math.round(((vital.x || 0) / vital.m) * 100), 0, 100) : 0) + '%';
+      }
+    }
+    if (miniContainer && App.getView() === 'table') {
+      renderMiniSheet(miniContainer);
+    }
+  }
+
+  function refreshInvDom() {
+    const s = activeSheet();
+    const grid = $('inv-grid');
+    const cnt = $('inv-count');
+    const tabs = $('inv-tabs');
+    if (!s || !grid) return;
+    grid.innerHTML = renderInvGridHtml(s);
+    if (cnt) cnt.textContent = '(' + s.inv.length + ')';
+    if (tabs) {
+      tabs.querySelectorAll('button').forEach(function (b) {
+        b.classList.toggle('on', b.dataset.invTab === invTab);
+      });
+    }
+  }
+
+  function refreshSkillsDom() {
+    const s = activeSheet();
+    const el = $('skills-list');
+    if (s && el) el.innerHTML = renderSkillsHtml(s);
+  }
+
+  function refreshAttrsDom() {
+    const s = activeSheet();
+    const el = $('attrs-list');
+    if (s && el) el.innerHTML = renderAttrsHtml(s);
+  }
+
+  // ── Modal de Item do Inventário ───────────────────────────────────────────
+  function openItemModal(itemId) {
+    const s = activeSheet();
+    if (!s) return;
+    const item = s.inv.find(function (x) { return x.id === itemId; });
+    if (!item) return;
+    openItemId = item.id;
+    const meta = ITEM_TYPES[item.t] || ITEM_TYPES.item;
+    const md = $('md');
+
+    md.innerHTML =
+      '<div class="box pn paper-pn">' +
+      '<button type="button" class="bt x cl" data-act="close" aria-label="Fechar">×</button>' +
+      '<div class="mrow">' +
+      '<button type="button" class="mimg" data-act="item-img" title="Trocar imagem do item">' +
+      (item.img ? '<img src="' + App.esc(item.img) + '" alt="">' : ICONS[meta.icon]) +
+      '<span class="ov">Trocar foto</span>' +
+      '</button>' +
+      '<div class="mf">' +
+      '<input class="mn" data-item-bind="n" value="' + App.esc(item.n) + '" placeholder="Nome do item">' +
+      '<div class="r2">' +
+      '<select data-item-bind="t">' +
+      Object.keys(ITEM_TYPES).map(function (k) {
+        return '<option value="' + k + '"' + (item.t === k ? ' selected' : '') + '>' + ITEM_TYPES[k].label + '</option>';
+      }).join('') +
+      '</select>' +
+      '<input data-item-bind="dm" value="' + App.esc(item.dm) + '" placeholder="Dano/Dado (ex: 1d8+2)">' +
+      '</div>' +
+      '<div class="qty">' +
+      '<button type="button" class="bt sm" data-item-q="-1">-1</button>' +
+      '<input type="number" min="0" data-item-bind="q" value="' + item.q + '">' +
+      '<button type="button" class="bt sm" data-item-q="1">+1</button>' +
+      (item.dm ? '<button type="button" class="bt sm gold" data-act="roll-item" style="margin-left:auto">🎲 Rolar</button>' : '') +
+      '</div>' +
+      '</div>' +
+      '</div>' +
+      '<div>' +
+      '<label class="lab">Descrição &amp; Propriedades</label>' +
+      '<textarea rows="4" data-item-bind="d" placeholder="Detalhes, peso, efeitos especiais...">' + App.esc(item.d) + '</textarea>' +
+      '</div>' +
+      '<div style="display:flex;justify-content:space-between;gap:8px">' +
+      '<button type="button" class="bt danger sm" data-act="del-item">Excluir Item</button>' +
+      '<button type="button" class="bt gold sm" data-act="close">Fechar</button>' +
+      '</div>' +
+      '</div>';
+
+    requestAnimationFrame(function () { md.classList.add('on'); });
+  }
+
+  function closeItemModal() {
+    openItemId = '';
+    const md = $('md');
+    if (md) md.classList.remove('on');
+  }
+
+  // ── Tela de Gestão de Jogadores (Mestre) ──────────────────────────────────
+  function renderAdminView() {
+    const sb = $('sheet-bar');
+    if (sb) sb.hidden = true;
+    const app = $('app');
+    app.className = 'wrap single';
+
+    if (!App.isMaster()) {
+      App.setView('sheet');
+      return;
+    }
+
+    const listHtml = players.length
+      ? players.map(function (pl) {
+          return (
+            '<div class="adm-row">' +
+            '<div>' +
+            '<strong>' + App.esc(pl.name) + '</strong>' +
+            '<div class="mu" style="font-size:.85rem">Personagem: ' + App.esc(pl.sheet.name || 'Sem nome') + ' · Nv ' + pl.sheet.level + ' · PV ' + pl.sheet.hp.c + '/' + pl.sheet.hp.m + ' · CA ' + pl.sheet.ac + '</div>' +
+            '</div>' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+            '<span class="pin-tag" title="Código de acesso do jogador">PIN: ' + App.esc(pl.pin || '—') + '</span>' +
+            '<button type="button" class="bt sm" data-open-sheet="' + App.esc(pl.id) + '">Abrir Ficha</button>' +
+            '<button type="button" class="bt sm danger" data-del-player="' + App.esc(pl.id) + '">Excluir</button>' +
+            '</div>' +
+            '</div>'
+          );
+        }).join('')
+      : '<p class="mu">Nenhum jogador cadastrado ainda. Crie o primeiro ao lado.</p>';
+
+    app.innerHTML =
+      '<div class="adm-grid">' +
+      '<section class="pn paper-pn">' +
+      '<h2>' + ICONS.user + ' Novo Jogador</h2>' +
+      '<form id="new-player-form" style="display:grid;gap:12px">' +
+      '<div>' +
+      '<label class="lab" for="np-name">Nome do Jogador</label>' +
+      '<input id="np-name" placeholder="Ex: Lucas" maxlength="40" required>' +
+      '</div>' +
+      '<div>' +
+      '<label class="lab" for="np-pin">Código de Acesso (PIN)</label>' +
+      '<input id="np-pin" placeholder="Ex: 4821 ou palavra-chave" maxlength="40" required>' +
+      '</div>' +
+      '<button type="submit" class="bt gold">+ Cadastrar Jogador</button>' +
+      '</form>' +
+      '<div class="backup-bar">' +
+      '<button type="button" class="bt sm" data-act="export-backup">⬇️ Exportar Campanha (.json)</button>' +
+      '<button type="button" class="bt sm" data-act="import-backup">⬆️ Restaurar Campanha</button>' +
+      '</div>' +
+      '<p class="hint mu">O backup salva todas as fichas, biblioteca de mapas/NPCs e estado da mesa em um único arquivo JSON.</p>' +
+      '</section>' +
+
+      '<section class="pn">' +
+      '<h2>' + ICONS.scroll + ' Elenco da Campanha <small>(' + players.length + ')</small></h2>' +
+      listHtml +
+      '</section>' +
+      '</div>';
+
+    const form = $('new-player-form');
+    if (form) {
+      form.addEventListener('submit', async function (ev) {
+        ev.preventDefault();
+        const name = ($('np-name').value || '').trim();
+        const pin = ($('np-pin').value || '').trim();
+        if (!name || !pin) return;
+        try {
+          await App.api('players', 'POST', { name: name, pin: pin });
+          await loadSheets();
+          App.Sync.forceRefresh(false);
+          App.toast('Jogador "' + name + '" cadastrado!', 'ok');
+          renderAdminView();
+        } catch (err) {
+          App.toast(err.message || 'Erro ao cadastrar jogador.', 'err');
+        }
+      });
+    }
+  }
+
+  // ── Backup & Restauração (.json) ──────────────────────────────────────────
+  async function exportBackup() {
+    try {
+      const data = await App.api('backup', 'GET');
+      const stamp = new Date().toISOString().slice(0, 10);
+      const name = App.isMaster() ? 'campanha-backup-' + stamp + '.json' : 'ficha-backup-' + stamp + '.json';
+      App.downloadJson(name, data);
+      App.toast('Backup baixado com sucesso!', 'ok');
+    } catch (err) {
+      App.toast(err.message || 'Falha ao exportar backup.', 'err');
+    }
+  }
+
+  function triggerImportBackup() {
+    const input = $('backup-pick');
+    if (!input) return;
+    input.value = '';
+    input.click();
+  }
+
+  $('backup-pick').addEventListener('change', async function (e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const ok = await App.confirm({
+      title: 'Restaurar Backup',
+      message: App.isMaster()
+        ? 'Isso irá sobrescrever fichas, mapas e biblioteca com os dados do arquivo selecionado. Deseja continuar?'
+        : 'Isso irá substituir sua ficha atual pelos dados do arquivo selecionado. Deseja continuar?',
+      confirmText: 'Restaurar',
+      danger: true
     });
-    if (!rm) requestAnimationFrame(fr);
-  }
-  sz();
-  requestAnimationFrame(fr);
-  addEventListener('resize', sz);
+    if (!ok) return;
 
-  var dh = '';
-  for (var j = 0; j < 8; j++) {
-    dh += '<i class="dr" style="left:' + (5 + Math.random() * 90).toFixed(1) + '%;--t:' + (6 + Math.random() * 6).toFixed(1) + 's;--dl:' + (Math.random() * 9).toFixed(1) + 's"></i>';
-  }
-  document.getElementById('drips').innerHTML = dh;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await App.api('backup', 'POST', parsed);
+      await loadSheets();
+      App.Sync.forceRefresh(true);
+      App.toast('Backup restaurado com sucesso!', 'ok');
+      if (App.getView() === 'admin') renderAdminView();
+      else if (App.getView() === 'sheet') renderSheetView();
+    } catch (err) {
+      App.toast(err.message || 'Arquivo de backup inválido.', 'err');
+    }
+  });
 
-  boot();
+  // ── Mini-Ficha (Para a Gaveta do VTT) ─────────────────────────────────────
+  function triggerQuickRoll(expr, label) {
+    if (!expr) return;
+    App.emit('play:quick-roll', { expr: String(expr), label: String(label || '') });
+  }
+
+  function renderMiniSheet(containerEl) {
+    miniContainer = containerEl;
+    if (!containerEl) return;
+
+    if (!players.length) {
+      containerEl.innerHTML = '<p class="mu">Nenhuma ficha disponível.</p>';
+      return;
+    }
+
+    const p = activePlayer();
+    const s = p.sheet;
+    const hpPct = pct(s.hp.c, s.hp.m);
+    const stPct = pct(s.st.c, s.st.m);
+    const rollableItems = (s.inv || []).filter(function (it) { return it.dm && it.q > 0; });
+    const rollableSkills = (s.skills || []).filter(function (sk) { return sk.dmg || sk.cost > 0; });
+
+    const switcher = App.isMaster() && players.length > 1
+      ? '<select data-mini-player style="margin-bottom:4px">' +
+        players.map(function (pl) {
+          return '<option value="' + App.esc(pl.id) + '"' + (pl.id === p.id ? ' selected' : '') + '>' + App.esc(pl.sheet.name || pl.name) + '</option>';
+        }).join('') +
+        '</select>'
+      : '';
+
+    containerEl.innerHTML =
+      '<div class="mini-sheet">' +
+      switcher +
+      '<div class="mini-head">' +
+      '<div class="tok-mini-av" style="--tok-col:#c9a24f">' +
+      (s.avatar ? '<img src="' + App.esc(s.avatar) + '" alt="">' : App.esc((s.name || '?').slice(0, 2).toUpperCase())) +
+      '</div>' +
+      '<div>' +
+      '<strong>' + App.esc(s.name) + '</strong>' +
+      '<small>CA ' + s.ac + ' · Mov ' + s.speed + 'm · Init ' + App.formatSigned(computeAutoInit(s)) + '</small>' +
+      '</div>' +
+      '</div>' +
+
+      '<div class="mini-vital">' +
+      '<div class="mini-vital-row"><span>❤️ ' + App.esc(s.hp.n) + ': <strong>' + s.hp.c + '/' + s.hp.m + '</strong>' + (s.hp.x ? ' (+' + s.hp.x + ')' : '') + '</span>' +
+      '<div class="mini-vital-btns">' +
+      '<button type="button" class="bt sm" data-mini-v="hp:-5">-5</button>' +
+      '<button type="button" class="bt sm" data-mini-v="hp:-1">-1</button>' +
+      '<button type="button" class="bt sm" data-mini-v="hp:1">+1</button>' +
+      '<button type="button" class="bt sm" data-mini-v="hp:5">+5</button>' +
+      '</div></div>' +
+      '<div class="bar" style="margin:0;height:10px"><i style="width:' + hpPct + '%"></i></div>' +
+      '</div>' +
+
+      '<div class="mini-vital">' +
+      '<div class="mini-vital-row"><span>🔥 ' + App.esc(s.st.n) + ': <strong>' + s.st.c + '/' + s.st.m + '</strong></span>' +
+      '<div class="mini-vital-btns">' +
+      '<button type="button" class="bt sm" data-mini-v="st:-1">-1</button>' +
+      '<button type="button" class="bt sm" data-mini-v="st:1">+1</button>' +
+      '</div></div>' +
+      '<div class="bar" style="margin:0;height:10px"><i style="width:' + stPct + '%;background:linear-gradient(90deg,#5c2c0c,#e8a455)"></i></div>' +
+      '</div>' +
+
+      '<div class="drawer-sec">' +
+      '<h3>🎲 Atributos (Clique p/ Rolar)</h3>' +
+      '<div class="mini-attrs">' +
+      (s.attrs || []).map(function (a, idx) {
+        const mod = App.attrMod(a[1]);
+        return '<button type="button" class="bt sm mini-attr-btn" data-mini-attr="' + idx + '"><span>' + App.esc(a[0].slice(0, 10)) + '</span><b>' + App.formatSigned(mod) + '</b></button>';
+      }).join('') +
+      '</div>' +
+      '</div>' +
+
+      (rollableItems.length || rollableSkills.length
+        ? '<div class="drawer-sec"><h3>⚔️ Ataques &amp; Habilidades</h3><div class="mini-rolls">' +
+          rollableItems.map(function (it) {
+            return '<div class="mini-roll-row"><span>' + App.esc(it.n) + '</span><button type="button" class="bt sm gold" data-mini-roll="' + App.esc(it.dm) + '" data-mini-label="' + App.esc(it.n) + '">🎲 ' + App.esc(it.dm) + '</button></div>';
+          }).join('') +
+          rollableSkills.map(function (sk, idx) {
+            return '<div class="mini-roll-row"><span>' + App.esc(sk.n) + (sk.cost ? ' <small class="mu">(' + sk.cost + ' ST)</small>' : '') + '</span><button type="button" class="bt sm gold" data-mini-skill="' + idx + '">' + (sk.dmg ? '🎲 ' + App.esc(sk.dmg) : 'Usar') + '</button></div>';
+          }).join('') +
+          '</div></div>'
+        : '') +
+      '</div>';
+  }
+
+  // ── Delegação de Eventos da Ficha, Modal e Mini-Ficha ─────────────────────
+  document.addEventListener('input', function (e) {
+    const t = e.target;
+    const s = activeSheet();
+    if (!s) return;
+
+    // Campos diretos da ficha
+    if (t.dataset.bind) {
+      const path = t.dataset.bind.split('.');
+      let val = t.value;
+      if (t.type === 'number') {
+        if (t.dataset.bind === 'initBonus' && val === '') val = '';
+        else val = Number(val) || 0;
+      }
+      if (path.length === 2) {
+        s[path[0]][path[1]] = path[1] === 'm' ? Math.max(1, Number(val) || 1) : val;
+        refreshVitalDom(path[0]);
+      } else {
+        s[path[0]] = val;
+      }
+      scheduleSave(false);
+      return;
+    }
+
+    // Atributos
+    if (t.dataset.at) {
+      const parts = t.dataset.at.split(':');
+      const idx = Number(parts[0]);
+      const col = Number(parts[1]);
+      if (!s.attrs[idx]) return;
+      s.attrs[idx][col] = col === 1 ? (Number(t.value) || 0) : t.value;
+      if (col === 1) {
+        const row = t.closest('.at');
+        const modBtn = row && row.querySelector('.mod');
+        if (modBtn) {
+          const m = App.attrMod(s.attrs[idx][1]);
+          modBtn.textContent = App.formatSigned(m);
+          modBtn.className = 'mod ' + (m > 0 ? 'pos' : (m < 0 ? 'neg' : ''));
+        }
+      }
+      scheduleSave(false);
+      return;
+    }
+
+    // Habilidades
+    if (t.dataset.sk) {
+      const parts = t.dataset.sk.split(':');
+      const idx = Number(parts[0]);
+      const field = parts[1];
+      if (!s.skills[idx]) return;
+      s.skills[idx][field] = field === 'cost' ? Math.max(0, Number(t.value) || 0) : t.value;
+      scheduleSave(false);
+      return;
+    }
+
+    // Modal de Item
+    if (t.dataset.itemBind && openItemId) {
+      const item = s.inv.find(function (x) { return x.id === openItemId; });
+      if (!item) return;
+      const field = t.dataset.itemBind;
+      item[field] = field === 'q' ? Math.max(0, Number(t.value) || 0) : t.value;
+      refreshInvDom();
+      scheduleSave(false);
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    const t = e.target;
+    const s = activeSheet();
+
+    if (t.dataset.bindCheck && s) {
+      s[t.dataset.bindCheck] = Boolean(t.checked);
+      scheduleSave(true);
+      return;
+    }
+
+    if (t.dataset.itemBind === 't' && s && openItemId) {
+      const item = s.inv.find(function (x) { return x.id === openItemId; });
+      if (item) {
+        item.t = t.value;
+        refreshInvDom();
+        scheduleSave(false);
+      }
+      return;
+    }
+
+    if (t.hasAttribute('data-mini-player')) {
+      activeId = t.value;
+      if (miniContainer) renderMiniSheet(miniContainer);
+    }
+  });
+
+  document.addEventListener('click', async function (e) {
+    // Trocar jogador na barra de fichas
+    const selPl = e.target.closest('[data-sel-player]');
+    if (selPl) {
+      await flushSave();
+      activeId = selPl.dataset.selPlayer;
+      invTab = 'all';
+      renderSheetView();
+      return;
+    }
+
+    // Abrir ficha a partir do painel Admin
+    const openSh = e.target.closest('[data-open-sheet]');
+    if (openSh) {
+      activeId = openSh.dataset.openSheet;
+      App.setView('sheet');
+      return;
+    }
+
+    // Excluir jogador (Admin)
+    const delPl = e.target.closest('[data-del-player]');
+    if (delPl) {
+      const target = players.find(function (p) { return p.id === delPl.dataset.delPlayer; });
+      const ok = await App.confirm({
+        title: 'Excluir Jogador',
+        message: 'Remover "' + (target ? target.name : 'este jogador') + '", sua ficha e seu token da mesa? Essa ação não pode ser desfeita.',
+        confirmText: 'Excluir',
+        danger: true
+      });
+      if (!ok) return;
+      try {
+        await App.api('players/' + encodeURIComponent(delPl.dataset.delPlayer), 'DELETE');
+        await loadSheets();
+        App.Sync.forceRefresh(false);
+        App.toast('Jogador removido.', 'ok');
+        renderAdminView();
+      } catch (err) {
+        App.toast(err.message || 'Erro ao excluir jogador.', 'err');
+      }
+      return;
+    }
+
+    // Abas de filtro do Inventário (sem perder scroll)
+    const invTabBtn = e.target.closest('[data-inv-tab]');
+    if (invTabBtn) {
+      invTab = invTabBtn.dataset.invTab;
+      refreshInvDom();
+      return;
+    }
+
+    // Abrir modal de item
+    const openItem = e.target.closest('[data-open-item]');
+    if (openItem) {
+      openItemModal(openItem.dataset.openItem);
+      return;
+    }
+
+    // Ajuste rápido de Vida / Stamina na ficha
+    const vdelta = e.target.closest('[data-vdelta]');
+    if (vdelta) {
+      const s = activeSheet();
+      if (!s) return;
+      const parts = vdelta.dataset.vdelta.split(':');
+      const key = parts[0];
+      const delta = Number(parts[1]) || 0;
+      if (key === 'hp' && delta < 0 && s.hp.x > 0) {
+        const absorb = Math.min(s.hp.x, Math.abs(delta));
+        s.hp.x -= absorb;
+        s.hp.c = Math.max(0, s.hp.c - (Math.abs(delta) - absorb));
+      } else {
+        s[key].c = Math.max(0, s[key].c + delta);
+      }
+      refreshVitalDom(key);
+      scheduleSave(false);
+      return;
+    }
+
+    const vfull = e.target.closest('[data-vfull]');
+    if (vfull) {
+      const s = activeSheet();
+      if (!s) return;
+      const key = vfull.dataset.vfull;
+      s[key].c = s[key].m;
+      refreshVitalDom(key);
+      scheduleSave(false);
+      return;
+    }
+
+    // Quantidade dentro do modal de item
+    const iq = e.target.closest('[data-item-q]');
+    if (iq && openItemId) {
+      const s = activeSheet();
+      const item = s && s.inv.find(function (x) { return x.id === openItemId; });
+      if (item) {
+        item.q = Math.max(0, item.q + Number(iq.dataset.itemQ));
+        const qInput = $('md').querySelector('input[data-item-bind="q"]');
+        if (qInput) qInput.value = item.q;
+        refreshInvDom();
+        scheduleSave(false);
+      }
+      return;
+    }
+
+    // Mini-Ficha: vitais, atributos, ataques e habilidades
+    const mv = e.target.closest('[data-mini-v]');
+    if (mv) {
+      const s = activeSheet();
+      if (!s) return;
+      const parts = mv.dataset.miniV.split(':');
+      const key = parts[0];
+      const delta = Number(parts[1]) || 0;
+      if (key === 'hp' && delta < 0 && s.hp.x > 0) {
+        const absorb = Math.min(s.hp.x, Math.abs(delta));
+        s.hp.x -= absorb;
+        s.hp.c = Math.max(0, s.hp.c - (Math.abs(delta) - absorb));
+      } else {
+        s[key].c = Math.max(0, s[key].c + delta);
+      }
+      scheduleSave(false);
+      if (miniContainer) renderMiniSheet(miniContainer);
+      return;
+    }
+
+    const mattr = e.target.closest('[data-mini-attr]');
+    if (mattr) {
+      const s = activeSheet();
+      const pair = s && s.attrs[Number(mattr.dataset.miniAttr)];
+      if (pair) {
+        const mod = App.attrMod(pair[1]);
+        triggerQuickRoll('1d20' + (mod ? App.formatSigned(mod) : ''), 'Teste de ' + pair[0]);
+      }
+      return;
+    }
+
+    const mroll = e.target.closest('[data-mini-roll]');
+    if (mroll) {
+      triggerQuickRoll(mroll.dataset.miniRoll, mroll.dataset.miniLabel);
+      return;
+    }
+
+    const mskill = e.target.closest('[data-mini-skill]');
+    if (mskill) {
+      useSkillByIndex(Number(mskill.dataset.miniSkill));
+      return;
+    }
+
+    // Ações gerais [data-act]
+    const actEl = e.target.closest('[data-act]');
+    if (!actEl) return;
+    const act = actEl.dataset.act;
+
+    if (act === 'close') {
+      if (actEl.id === 'md' && e.target !== actEl) return;
+      closeItemModal();
+      return;
+    }
+
+    if (act === 'export-backup') {
+      exportBackup();
+      return;
+    }
+
+    if (act === 'import-backup') {
+      triggerImportBackup();
+      return;
+    }
+
+    if (act === 'toggle-sepia') {
+      App.setPref('sepiaArt', !App.prefs.sepiaArt);
+      renderSheetView();
+      return;
+    }
+
+    const s = activeSheet();
+    if (!s) return;
+
+    if (act === 'pick-avatar') {
+      pickImage({ maxDim: 512, quality: 0.85 }, function (url) {
+        s.avatar = url;
+        scheduleSave(true);
+        renderSheetView();
+      });
+    } else if (act === 'pick-banner') {
+      pickImage({ maxDim: 1400, quality: 0.82 }, function (url) {
+        s.banner = url;
+        scheduleSave(true);
+        renderSheetView();
+      });
+    } else if (act === 'pick-bg') {
+      pickImage({ maxDim: 1600, quality: 0.78 }, function (url) {
+        s.bg = url;
+        applyBackground(url);
+        scheduleSave(true);
+        renderSheetView();
+      });
+    } else if (act === 'clear-bg') {
+      s.bg = '';
+      applyBackground('');
+      scheduleSave(true);
+      renderSheetView();
+    } else if (act === 'add-item') {
+      const newItem = {
+        id: 'it_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        n: 'Novo Item',
+        t: invTab !== 'all' && ITEM_TYPES[invTab] ? invTab : 'item',
+        q: 1,
+        dm: '',
+        img: '',
+        d: ''
+      };
+      s.inv.push(newItem);
+      refreshInvDom();
+      scheduleSave(false);
+      openItemModal(newItem.id);
+    } else if (act === 'item-img' && openItemId) {
+      const item = s.inv.find(function (x) { return x.id === openItemId; });
+      if (!item) return;
+      pickImage({ maxDim: 512, quality: 0.84 }, function (url) {
+        item.img = url;
+        refreshInvDom();
+        scheduleSave(true);
+        openItemModal(item.id);
+      });
+    } else if (act === 'roll-item' && openItemId) {
+      const item = s.inv.find(function (x) { return x.id === openItemId; });
+      if (item && item.dm) {
+        triggerQuickRoll(item.dm, item.n);
+        closeItemModal();
+      }
+    } else if (act === 'del-item' && openItemId) {
+      const ok = await App.confirm({
+        title: 'Excluir Item',
+        message: 'Deseja remover este item do inventário?',
+        confirmText: 'Excluir',
+        danger: true
+      });
+      if (!ok) return;
+      s.inv = s.inv.filter(function (x) { return x.id !== openItemId; });
+      closeItemModal();
+      refreshInvDom();
+      scheduleSave(true);
+    } else if (act === 'add-attr') {
+      s.attrs.push(['Atributo', 10]);
+      refreshAttrsDom();
+      scheduleSave(false);
+    } else if (act === 'del-attr') {
+      const idx = Number(actEl.dataset.idx);
+      s.attrs.splice(idx, 1);
+      refreshAttrsDom();
+      scheduleSave(false);
+    } else if (act === 'roll-attr') {
+      const idx = Number(actEl.dataset.idx);
+      const pair = s.attrs[idx];
+      if (pair) {
+        const mod = App.attrMod(pair[1]);
+        triggerQuickRoll('1d20' + (mod ? App.formatSigned(mod) : ''), 'Teste de ' + pair[0]);
+      }
+    } else if (act === 'add-skill') {
+      s.skills.push({
+        id: 'sk_' + Date.now().toString(36),
+        n: 'Nova Habilidade',
+        dmg: '',
+        cost: 0,
+        img: '',
+        d: ''
+      });
+      refreshSkillsDom();
+      scheduleSave(false);
+    } else if (act === 'del-skill') {
+      const idx = Number(actEl.dataset.idx);
+      const ok = await App.confirm({
+        title: 'Remover Habilidade',
+        message: 'Deseja excluir esta habilidade da ficha?',
+        confirmText: 'Remover',
+        danger: true
+      });
+      if (!ok) return;
+      s.skills.splice(idx, 1);
+      refreshSkillsDom();
+      scheduleSave(false);
+    } else if (act === 'skill-img') {
+      const idx = Number(actEl.dataset.idx);
+      const sk = s.skills[idx];
+      if (!sk) return;
+      pickImage({ maxDim: 384, quality: 0.84 }, function (url) {
+        sk.img = url;
+        refreshSkillsDom();
+        scheduleSave(true);
+      });
+    } else if (act === 'use-skill') {
+      useSkillByIndex(Number(actEl.dataset.idx));
+    }
+  });
+
+  function useSkillByIndex(idx) {
+    const s = activeSheet();
+    const sk = s && s.skills[idx];
+    if (!sk) return;
+    if (sk.cost > 0) {
+      if (s.st.c < sk.cost) {
+        App.toast('Stamina insuficiente (' + s.st.c + '/' + sk.cost + ').', 'err');
+        return;
+      }
+      s.st.c -= sk.cost;
+      refreshVitalDom('st');
+      scheduleSave(false);
+    }
+    if (sk.dmg && /\d*d\d+/i.test(sk.dmg)) {
+      triggerQuickRoll(sk.dmg, sk.n);
+    } else {
+      App.toast('Habilidade "' + sk.n + '" utilizada!' + (sk.cost ? ' (-' + sk.cost + ' ST)' : ''), 'ok');
+    }
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && openItemId) {
+      closeItemModal();
+    }
+  });
+
+  // ── Eventos Globais de Navegação & Logout ─────────────────────────────────
+  document.addEventListener('app:view', function (e) {
+    const view = e.detail.view;
+    if (view === 'sheet') {
+      renderSheetView();
+    } else if (view === 'admin') {
+      renderAdminView();
+    } else {
+      const sb = $('sheet-bar');
+      if (sb) sb.hidden = true;
+    }
+  });
+
+  document.addEventListener('app:logout', function () {
+    players = [];
+    activeId = '';
+    dirty = false;
+    closeItemModal();
+    renderLogin();
+  });
+
+  document.addEventListener('app:sync', function (e) {
+    if (e.detail.rosterChanged && App.getView() === 'table' && miniContainer) {
+      loadSheets().then(function () {
+        if (miniContainer && App.getView() === 'table') renderMiniSheet(miniContainer);
+      }).catch(function () {});
+    }
+  });
+
+  // ── Partículas & Gotas (Com Pausa Automática em Aba Oculta / Modo Leve) ───
+  function initAtmosphere() {
+    const drips = $('drips');
+    if (drips) {
+      drips.innerHTML = [11, 29, 54, 77, 91].map(function (left, i) {
+        return '<i class="dr" style="left:' + left + '%;--t:' + (9 + i * 2.1) + 's;--dl:' + (i * 1.9) + 's"></i>';
+      }).join('');
+    }
+
+    const cv = $('cv');
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    const dots = [];
+    let rafId = 0;
+
+    function resize() {
+      cv.width = window.innerWidth;
+      cv.height = window.innerHeight;
+    }
+
+    function seed() {
+      dots.length = 0;
+      const count = Math.min(34, Math.max(16, Math.floor(window.innerWidth / 44)));
+      for (let i = 0; i < count; i++) {
+        dots.push({
+          x: Math.random() * cv.width,
+          y: Math.random() * cv.height,
+          r: 0.8 + Math.random() * 1.9,
+          vx: (Math.random() - 0.5) * 0.22,
+          vy: -0.15 - Math.random() * 0.35,
+          a: 0.15 + Math.random() * 0.45,
+          ember: Math.random() < 0.35
+        });
+      }
+    }
+
+    function shouldAnimate() {
+      return !document.hidden &&
+        !App.prefs.softMode &&
+        !document.body.classList.contains('vtt-mode') &&
+        !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+
+    function tick() {
+      if (!shouldAnimate()) {
+        rafId = 0;
+        ctx.clearRect(0, 0, cv.width, cv.height);
+        return;
+      }
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      for (let i = 0; i < dots.length; i++) {
+        const d = dots[i];
+        d.x += d.vx;
+        d.y += d.vy;
+        if (d.y < -10) { d.y = cv.height + 10; d.x = Math.random() * cv.width; }
+        if (d.x < -10) d.x = cv.width + 10;
+        if (d.x > cv.width + 10) d.x = -10;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fillStyle = d.ember
+          ? 'rgba(224,78,52,' + d.a + ')'
+          : 'rgba(222,196,148,' + (d.a * 0.7) + ')';
+        ctx.fill();
+      }
+      rafId = requestAnimationFrame(tick);
+    }
+
+    function checkLoop() {
+      if (shouldAnimate() && !rafId) {
+        rafId = requestAnimationFrame(tick);
+      } else if (!shouldAnimate() && rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+        ctx.clearRect(0, 0, cv.width, cv.height);
+      }
+    }
+
+    resize();
+    seed();
+    checkLoop();
+
+    window.addEventListener('resize', function () { resize(); seed(); });
+    document.addEventListener('visibilitychange', checkLoop);
+    document.addEventListener('app:prefs', checkLoop);
+    document.addEventListener('app:view', checkLoop);
+  }
+
+  // ── API Pública para o VTT ────────────────────────────────────────────────
+  window.SheetModule = {
+    renderMiniSheet: renderMiniSheet,
+    reload: loadSheets,
+    getActivePlayer: activePlayer
+  };
+
+  initAtmosphere();
+  bootSession(false);
 })();
