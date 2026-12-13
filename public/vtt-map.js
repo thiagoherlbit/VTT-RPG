@@ -1,884 +1,2217 @@
+// ============================================================================
+// Mesa & Grimório — Mesa Virtual (VTT), Câmera, Névoa, Popover & Biblioteca
+// Caminho: public/vtt-map.js
+// ============================================================================
 (function () {
   'use strict';
 
-  var app = document.getElementById('app');
-  var nv = document.getElementById('nv');
-  var sbar = document.getElementById('sheet-bar');
-  var filePick = document.getElementById('vtt-file-pick');
-  var te = document.getElementById('toast');
+  const App = window.App;
+  const $ = function (id) { return document.getElementById(id); };
 
-  var mode = null; // null | 'table' | 'library'
-  var pollTimer = null;
-  var lockRefreshUntil = 0;
+  const TOKEN_COLORS = ['#2e6f95', '#9e1b1b', '#2f7d4d', '#b8862b', '#7b3fa1', '#c75c28', '#d4d0c5', '#1d1d1d'];
 
-  var V = {
-    isMaster: false,
-    me: { id: '', name: '' },
-    map: { mapId: '', name: 'Mesa Principal', bg: '', grid: 24, cellMeters: 1.5, fog: { on: false, ops: [] }, tokens: [] },
-    roster: [],
-    library: { maps: [], npcs: [] },
-    tool: 'move', // 'move' | 'ruler' | 'reveal' | 'cover'
-    brush: 6,     // 3 (P) | 6 (M) | 12 (G)
-    zoom: 1,
-    dragging: false,
-    editMapId: '',
-    editNpcId: '',
-    draftMapImg: '',
-    draftNpcImg: ''
-  };
+  // ── Estado da Mesa (VTT) ──────────────────────────────────────────────────
+  let mounted = false;
+  let els = {};
+  let cam = { x: 0, y: 0, scale: 1 };
+  let stageSize = { w: 1200, h: 760 };
+  let loadedBgUrl = '__init__';
+  let needsAutoFit = true;
 
-  function key() {
-    return sessionStorage.getItem('fk') || '';
+  let activeTool = 'move'; // 'move' | 'pan' | 'ruler' | 'ping' | 'fog-reveal' | 'fog-cover' | 'fog-rect-reveal' | 'fog-rect-cover'
+  let rulerShape = 'line'; // 'line' | 'circle' | 'cone'
+  let fogBrushPct = 5;     // raio em % da largura do mapa
+  let selectedTokId = '';
+  let drawerOpen = window.innerWidth > 980;
+  let drawerTab = 'scene'; // 'scene' | 'sheet' | 'spawn' | 'settings'
+  let spaceDown = false;
+  let lastPingId = '';
+
+  // Gestos em andamento
+  let panState = null;
+  let dragTok = null;
+  let measureState = null;
+  let fogStroke = null;
+  let fogRectState = null;
+  const activePointers = new Map();
+  let pinchStart = null;
+
+  // Estado da Biblioteca
+  let libTab = 'maps'; // 'maps' | 'npcs' | 'encounters'
+  let libSearch = '';
+  let editMapId = '';
+  let editNpcId = '';
+  let editEncId = '';
+  let draftMap = null;
+  let draftNpc = null;
+  let draftEnc = null;
+  let filePickCb = null;
+
+  // ── Helpers de Estado & Geometria ─────────────────────────────────────────
+  function getMap() {
+    return App.Sync.state.map || {
+      mapId: '',
+      name: 'Mesa Principal',
+      bg: '',
+      grid: 24,
+      gridColor: '#ffffff',
+      gridOpacity: 0.16,
+      gridOffsetX: 0,
+      gridOffsetY: 0,
+      cellMeters: 1.5,
+      freeMove: true,
+      npcHpMode: 'bar',
+      fog: { on: false, ops: [] },
+      tokens: []
+    };
   }
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
+  function getRoster() {
+    return App.Sync.state.roster || [];
   }
 
-  function toast(msg) {
-    if (!te) return;
-    te.textContent = msg;
-    te.classList.add('on');
-    clearTimeout(toast._t);
-    toast._t = setTimeout(function () { te.classList.remove('on'); }, 3000);
+  function getLibrary() {
+    const lib = App.Sync.state.library || {};
+    return {
+      maps: Array.isArray(lib.maps) ? lib.maps : [],
+      npcs: Array.isArray(lib.npcs) ? lib.npcs : [],
+      encounters: Array.isArray(lib.encounters) ? lib.encounters : []
+    };
   }
 
-  function api(path, method, body) {
-    return fetch('/api/' + path, {
-      method: method || 'GET',
-      headers: {
-        'content-type': 'application/json',
-        'x-key': key()
-      },
-      body: body === undefined ? undefined : JSON.stringify(body)
-    }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) {
-        if (!r.ok) throw new Error(j.error || 'Erro na requisição');
-        return j;
-      });
-    });
+  function getCombat() {
+    return App.Sync.state.combat || { phase: 'idle', round: 0, turn: 0, order: [], currentTokenId: '' };
   }
 
-  function ensureNavButtons() {
-    if (!nv || nv.hidden || !key()) return;
-    var logoutBtn = nv.querySelector('[data-act="nav-logout"]');
-    if (!logoutBtn) return;
+  function hexToRgba(hex, alpha) {
+    const clean = String(hex || '#ffffff').replace('#', '');
+    const full = clean.length === 3
+      ? clean.split('').map(function (c) { return c + c; }).join('')
+      : clean.padEnd(6, 'f').slice(0, 6);
+    const num = parseInt(full, 16);
+    const r = (num >> 16) & 255;
+    const g = (num >> 8) & 255;
+    const b = num & 255;
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + App.clamp(Number(alpha) || 0, 0, 1) + ')';
+  }
 
-    var isMaster = !!nv.querySelector('[data-act="nav-admin"]');
-    var tableBtn = nv.querySelector('[data-vtt-nav="table"]');
-    if (!tableBtn) {
-      tableBtn = document.createElement('button');
-      tableBtn.className = 'bt';
-      tableBtn.dataset.vttNav = 'table';
-      tableBtn.innerHTML = '🗺️ Mesa (Mapa)';
-      nv.insertBefore(tableBtn, logoutBtn);
+  function clientToStagePx(clientX, clientY) {
+    if (!els.viewport) return { x: 0, y: 0 };
+    const rect = els.viewport.getBoundingClientRect();
+    const vx = clientX - rect.left;
+    const vy = clientY - rect.top;
+    return {
+      x: (vx - cam.x) / cam.scale,
+      y: (vy - cam.y) / cam.scale
+    };
+  }
+
+  function stagePxToPct(px, py) {
+    return {
+      x: App.clamp((px / stageSize.w) * 100, 0, 100),
+      y: App.clamp((py / stageSize.h) * 100, 0, 100)
+    };
+  }
+
+  function pctToStagePx(xPct, yPct) {
+    return {
+      x: (xPct / 100) * stageSize.w,
+      y: (yPct / 100) * stageSize.h
+    };
+  }
+
+  function cellPxSize(map) {
+    const cols = Number(map.grid) || 24;
+    return stageSize.w / cols;
+  }
+
+  function snapPctToGrid(xPct, yPct, tokSize, map) {
+    const cols = Number(map.grid) || 0;
+    if (!cols || !App.prefs.snapGrid) return { x: xPct, y: yPct };
+    const cpx = stageSize.w / cols;
+    const ox = Number(map.gridOffsetX) || 0;
+    const oy = Number(map.gridOffsetY) || 0;
+    const half = (Number(tokSize) || 1) * 0.5;
+    const raw = pctToStagePx(xPct, yPct);
+    const sx = (Math.round((raw.x - ox) / cpx - half) + half) * cpx + ox;
+    const sy = (Math.round((raw.y - oy) / cpx - half) + half) * cpx + oy;
+    return {
+      x: App.clamp((sx / stageSize.w) * 100, 1, 99),
+      y: App.clamp((sy / stageSize.h) * 100, 1, 99)
+    };
+  }
+
+  function distMetersBetweenPct(x1, y1, x2, y2, map) {
+    const cols = Number(map.grid) || 24;
+    const metersPerCell = Number(map.cellMeters) || 1.5;
+    const aspect = stageSize.h / stageSize.w;
+    const dx = ((x2 - x1) / 100) * cols;
+    const dy = ((y2 - y1) / 100) * cols * aspect;
+    return Math.hypot(dx, dy) * metersPerCell;
+  }
+
+  // ── Câmera (Transformações, Zoom no Cursor, Ajuste e Foco) ────────────────
+  function applyCamera() {
+    if (!els.world) return;
+    els.world.style.transform =
+      'translate3d(' + cam.x.toFixed(1) + 'px,' + cam.y.toFixed(1) + 'px,0) scale(' + cam.scale.toFixed(4) + ')';
+    if (els.zoomVal) {
+      els.zoomVal.textContent = Math.round(cam.scale * 100) + '%';
     }
-    tableBtn.classList.toggle('on', mode === 'table');
+    if (selectedTokId) positionPopover();
+  }
 
-    var libBtn = nv.querySelector('[data-vtt-nav="library"]');
-    if (isMaster) {
-      if (!libBtn) {
-        libBtn = document.createElement('button');
-        libBtn.className = 'bt';
-        libBtn.dataset.vttNav = 'library';
-        libBtn.innerHTML = '📚 Mapas &amp; NPCs';
-        nv.insertBefore(libBtn, logoutBtn);
-      }
-      libBtn.classList.toggle('on', mode === 'library');
-    } else if (libBtn) {
-      libBtn.remove();
+  function fitToScreen() {
+    if (!els.viewport) return;
+    const rect = els.viewport.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const drawerPad = drawerOpen && window.innerWidth > 900 ? 344 : 0;
+    const availW = Math.max(200, rect.width - drawerPad - 90);
+    const availH = Math.max(200, rect.height - 96);
+    const scale = App.clamp(Math.min(availW / stageSize.w, availH / stageSize.h), 0.18, 2.5);
+    cam.scale = scale;
+    cam.x = (rect.width - drawerPad - stageSize.w * scale) / 2;
+    cam.y = (rect.height - stageSize.h * scale) / 2;
+    applyCamera();
+  }
+
+  function zoomAtPoint(factor, clientX, clientY) {
+    if (!els.viewport) return;
+    const rect = els.viewport.getBoundingClientRect();
+    const mx = clientX !== undefined ? (clientX - rect.left) : rect.width / 2;
+    const my = clientY !== undefined ? (clientY - rect.top) : rect.height / 2;
+    const wx = (mx - cam.x) / cam.scale;
+    const wy = (my - cam.y) / cam.scale;
+    const nextScale = App.clamp(cam.scale * factor, 0.2, 4);
+    cam.scale = nextScale;
+    cam.x = mx - wx * nextScale;
+    cam.y = my - wy * nextScale;
+    applyCamera();
+  }
+
+  function focusTokenById(tokenId) {
+    const map = getMap();
+    const tok = (map.tokens || []).find(function (t) { return t.id === tokenId; });
+    if (!tok || !els.viewport) return;
+    const rect = els.viewport.getBoundingClientRect();
+    const drawerPad = drawerOpen && window.innerWidth > 900 ? 344 : 0;
+    const pos = pctToStagePx(tok.x, tok.y);
+    if (cam.scale < 0.7) cam.scale = 1;
+    cam.x = (rect.width - drawerPad) / 2 - pos.x * cam.scale;
+    cam.y = rect.height / 2 - pos.y * cam.scale;
+    selectedTokId = tok.id;
+    applyCamera();
+    renderTokensLayer();
+    renderPopover();
+  }
+
+  // ── Upload de Imagem da Biblioteca (#vtt-file-pick) ───────────────────────
+  function pickVttImage(opts, cb) {
+    filePickCb = { opts: opts || {}, cb: cb };
+    const inp = $('vtt-file-pick');
+    if (!inp) return;
+    inp.value = '';
+    inp.click();
+  }
+
+  $('vtt-file-pick').addEventListener('change', async function (e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file || !filePickCb) return;
+    const task = filePickCb;
+    filePickCb = null;
+    try {
+      App.toast('Enviando imagem...');
+      const url = await App.uploadImage(file, task.opts);
+      task.cb(url);
+      App.toast('Imagem carregada!', 'ok');
+    } catch (err) {
+      App.toast(err.message || 'Erro ao enviar imagem.', 'err');
     }
-  }
+  });
 
-  if (nv) {
-    var obs = new MutationObserver(function () {
-      ensureNavButtons();
-    });
-    obs.observe(nv, { childList: true, attributes: true, attributeFilter: ['hidden'] });
-  }
-
-  function stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  function startPolling() {
-    stopPolling();
-    pollTimer = setInterval(function () {
-      if (mode === 'table' && !V.dragging && Date.now() > lockRefreshUntil) {
-        fetchVttState(true);
-      }
-    }, 3500);
-  }
-
-  function fetchVttState(silent) {
-    return api('vtt/state', 'GET').then(function (res) {
-      V.isMaster = !!res.isMaster;
-      V.me = res.me || V.me;
-      V.map = res.map || V.map;
-      V.roster = res.roster || [];
-      if (res.library) {
-        V.library = {
-          maps: Array.isArray(res.library.maps) ? res.library.maps : [],
-          npcs: Array.isArray(res.library.npcs) ? res.library.npcs : []
-        };
-      }
-
-      if (mode === 'table') {
-        if (silent && document.getElementById('vtt-stage')) {
-          updateStageOnly();
-        } else {
-          renderTable();
-        }
-      } else if (mode === 'library' && !silent) {
-        renderLibrary();
-      }
-    }).catch(function (err) {
-      if (!silent) toast(err.message);
-    });
-  }
-
-  /* ═══════════════════════════════════════════════════════════════
-     ABA 1: MESA (MAPA VTT)
-     ═══════════════════════════════════════════════════════════════ */
-  function renderTable() {
-    if (!app) return;
-    if (sbar) sbar.hidden = true;
-    document.getElementById('bgi').style.backgroundImage = '';
-    app.className = 'wrap single vtt-active';
-    ensureNavButtons();
-
-    var m = V.map;
-    var mapsList = V.library.maps || [];
-    var npcsList = V.library.npcs || [];
-    var activePlayersCount = (m.tokens || []).filter(function (t) { return t.kind === 'player'; }).length;
-
+  // ── Montagem Única do Palco VTT (Sem Reconstruir DOM a Cada Ação) ─────────
+  function mountTableShell() {
+    const app = $('app');
+    app.className = 'wrap';
     app.innerHTML =
-      '<div class="vtt-layout">' +
-      '<div class="vtt-main-col">' +
-      '<div class="pn vtt-toolbar">' +
-      (V.isMaster
-        ? '<select id="vtt-scene-select" aria-label="Trocar mapa salvo">' +
-          '<option value="">-- Trocar Mapa Salvo --</option>' +
-          mapsList.map(function (mp) {
-            return '<option value="' + esc(mp.id) + '"' + (mp.id === m.mapId ? ' selected' : '') + '>' + esc(mp.name) + '</option>';
-          }).join('') +
-          '</select>'
-        : '<span class="tag">🗺️ ' + esc(m.name || 'Mesa Ativa') + '</span>') +
-      '<div class="vtt-tool-group">' +
-      '<button class="bt ' + (V.tool === 'move' ? 'on' : '') + '" data-vtt-tool="move">✋ Mover</button>' +
-      '<button class="bt ' + (V.tool === 'ruler' ? 'on' : '') + '" data-vtt-tool="ruler">📏 Régua</button>' +
-      (V.isMaster
-        ? '<button class="bt ' + (V.tool === 'reveal' ? 'on' : '') + '" data-vtt-tool="reveal">👁️ Revelar</button>' +
-          '<button class="bt ' + (V.tool === 'cover' ? 'on' : '') + '" data-vtt-tool="cover">🌑 Cobrir</button>' +
-          '<button class="bt" data-vtt-act="cycle-brush">Pincel ' + (V.brush <= 3 ? 'P' : V.brush <= 6 ? 'M' : 'G') + '</button>' +
-          '<button class="bt" data-vtt-act="fog-cover-all">Cobrir Tudo</button>' +
-          '<button class="bt" data-vtt-act="fog-reveal-all">Revelar Tudo</button>'
-        : '') +
+      '<div class="vtt-shell" id="vtt-shell">' +
+      '<div class="vtt-viewport tool-move" id="vtt-viewport">' +
+      '<div class="vtt-world" id="vtt-world">' +
+      '<div class="vtt-stage" id="vtt-stage">' +
+      '<div id="vtt-bg-slot"></div>' +
+      '<div class="vtt-grid" id="vtt-grid"></div>' +
+      '<div class="vtt-tokens" id="vtt-tokens"></div>' +
+      '<canvas class="vtt-fog" id="vtt-fog"></canvas>' +
+      '<div class="vtt-fog-rect" id="vtt-fog-rect" hidden></div>' +
+      '<svg class="vtt-measure-layer" id="vtt-measure"></svg>' +
+      '<div class="vtt-ruler-pill" id="vtt-ruler-pill" hidden></div>' +
+      '<div class="vtt-pings" id="vtt-pings"></div>' +
       '</div>' +
-      '<div class="vtt-tool-group" style="margin-left:auto;">' +
-      '<button class="bt x" data-vtt-act="zoom-out">−</button>' +
-      '<span class="vtt-zoom-badge" id="vtt-zoom-txt">' + Math.round(V.zoom * 100) + '%</span>' +
-      '<button class="bt x" data-vtt-act="zoom-in">+</button>' +
       '</div>' +
       '</div>' +
 
-      '<div class="vtt-viewport" id="vtt-viewport">' +
-      (m.bg
-        ? '<div class="vtt-stage" id="vtt-stage" style="transform:scale(' + V.zoom + ');">' +
-          '<img class="vtt-bg" id="vtt-map-img" src="' + esc(m.bg) + '" alt="' + esc(m.name) + '">' +
-          '<div class="vtt-grid" id="vtt-grid"></div>' +
-          '<div class="vtt-tokens" id="vtt-tokens"></div>' +
-          '<canvas class="vtt-fog' + (V.isMaster && (V.tool === 'reveal' || V.tool === 'cover') ? ' painting' : '') + '" id="vtt-fog"></canvas>' +
-          '<div class="vtt-brush" id="vtt-brush"></div>' +
-          '<svg class="vtt-ruler" id="vtt-ruler"></svg>' +
-          '</div>'
-        : '<div class="vtt-empty-stage">' +
-          '<h2>Nenhum mapa carregado na mesa</h2>' +
-          '<p class="mu">' + (V.isMaster ? 'Vá na aba "📚 Mapas &amp; NPCs" para cadastrar mapas e ativá-los aqui.' : 'Aguarde o Mestre carregar o mapa da cena.') + '</p>' +
-          (V.isMaster ? '<button class="bt" data-vtt-nav="library">Abrir Mapas &amp; NPCs</button>' : '') +
-          '</div>') +
+      '<div class="init-strip" id="vtt-init-strip" hidden></div>' +
+      '<div class="vtt-dock" id="vtt-dock"></div>' +
+      '<div class="vtt-subbar" id="vtt-subbar" hidden></div>' +
+      '<div class="vtt-hud-bottom" id="vtt-hud-bottom"></div>' +
+      '<div class="tok-popover" id="vtt-popover" hidden></div>' +
+
+      '<button type="button" class="bt sm vtt-drawer-toggle" id="vtt-drawer-open-btn" data-vtt-act="toggle-drawer" title="Abrir painel lateral">◀ Painel</button>' +
+      '<aside class="vtt-drawer' + (drawerOpen ? '' : ' collapsed') + '" id="vtt-drawer">' +
+      '<div class="drawer-head">' +
+      '<div class="drawer-tabs" id="vtt-drawer-tabs"></div>' +
+      '<button type="button" class="bt sm x" data-vtt-act="toggle-drawer" title="Recolher painel">▶</button>' +
       '</div>' +
-      '</div>' +
-
-      '<aside class="vtt-side">' +
-      '<section class="pn">' +
-      '<h2>⚔️ Jogadores na Mesa <small>' + activePlayersCount + '/' + V.roster.length + '</small></h2>' +
-      (V.roster.length
-        ? V.roster.map(function (p) {
-            var onTable = (m.tokens || []).some(function (t) { return t.kind === 'player' && t.owner === p.id; });
-            return '<div class="vtt-roster-item">' +
-              '<div class="vtt-mini-av">' + (p.avatar ? '<img src="' + esc(p.avatar) + '" alt="">' : esc((p.charName || p.playerName || '?').slice(0, 2).toUpperCase())) + '</div>' +
-              '<div class="vtt-roster-info"><strong>' + esc(p.charName || p.playerName) + '</strong><small>' + esc(p.playerName) + '</small></div>' +
-              (V.isMaster
-                ? '<button class="bt' + (onTable ? ' sure' : '') + '" data-vtt-act="toggle-player" data-id="' + esc(p.id) + '" data-on="' + (onTable ? '1' : '0') + '">' + (onTable ? 'Tirar' : 'Colocar') + '</button>'
-                : '<span class="pin-tag">' + (onTable ? 'Em cena' : 'Fora') + '</span>') +
-              '</div>';
-          }).join('')
-        : '<p class="mu">Nenhum jogador cadastrado.</p>') +
-      '</section>' +
-
-      (V.isMaster
-        ? '<section class="pn">' +
-          '<h2>👹 Invocar NPC / Inimigo <button class="bt x" style="margin-left:auto;" data-vtt-nav="library">+ Criar</button></h2>' +
-          (npcsList.length
-            ? npcsList.map(function (npc) {
-                return '<div class="vtt-roster-item">' +
-                  '<div class="vtt-mini-av" style="border-color:' + esc(npc.color || '#9e1b1b') + ';">' + (npc.avatar ? '<img src="' + esc(npc.avatar) + '" alt="">' : esc((npc.name || 'N').slice(0, 2).toUpperCase())) + '</div>' +
-                  '<div class="vtt-roster-info"><strong>' + esc(npc.name) + '</strong><small>HP ' + (npc.hp || 15) + ' · ' + (npc.size || 1) + 'x' + (npc.size || 1) + '</small></div>' +
-                  '<button class="bt" data-vtt-act="spawn-npc" data-id="' + esc(npc.id) + '">+ Invocar</button>' +
-                  '</div>';
-              }).join('')
-            : '<p class="mu">Cadastre NPCs na aba Mapas &amp; NPCs para invocá-los aqui.</p>') +
-          '</section>'
-        : '') +
-
-      '<section class="pn">' +
-      '<h2>Tokens Ativos <small>' + (m.tokens || []).length + '</small></h2>' +
-      ((m.tokens || []).length
-        ? (m.tokens || []).map(function (tok) {
-            return '<div class="vtt-roster-item">' +
-              '<div class="vtt-mini-av" style="border-color:' + esc(tok.color || '#d8b45a') + ';">' + (tok.avatar ? '<img src="' + esc(tok.avatar) + '" alt="">' : esc((tok.name || '?').slice(0, 2).toUpperCase())) + '</div>' +
-              '<div class="vtt-roster-info"><strong>' + esc(tok.name) + '</strong><small>' + (tok.kind === 'player' ? 'Jogador' : 'HP ' + (tok.hp ?? 0) + '/' + (tok.mhp ?? 0)) + '</small></div>' +
-              (V.isMaster
-                ? '<div style="display:flex; gap:4px;">' +
-                  (tok.kind === 'npc'
-                    ? '<button class="bt x" data-vtt-act="tok-hp" data-id="' + esc(tok.id) + '" data-d="-1" title="Dano">−</button>' +
-                      '<button class="bt x" data-vtt-act="tok-hp" data-id="' + esc(tok.id) + '" data-d="1" title="Curar">+</button>'
-                    : '') +
-                  '<button class="bt x" data-vtt-act="remove-tok" data-id="' + esc(tok.id) + '" title="Remover da mesa">×</button>' +
-                  '</div>'
-                : '') +
-              '</div>';
-          }).join('') +
-          (V.isMaster && (m.tokens || []).some(function (t) { return t.kind === 'npc'; })
-            ? '<p style="margin:10px 0 0;"><button class="bt" style="width:100%;" data-vtt-act="clear-npcs">Limpar Todos os NPCs</button></p>'
-            : '')
-        : '<p class="mu">Nenhum token no mapa.</p>') +
-      '</section>' +
+      '<div class="drawer-body" id="vtt-drawer-body"></div>' +
       '</aside>' +
       '</div>';
 
-    var sel = document.getElementById('vtt-scene-select');
-    if (sel) {
-      sel.onchange = function () {
-        var found = (V.library.maps || []).find(function (x) { return x.id === sel.value; });
-        if (!found) return;
-        api('vtt/table', 'POST', { op: 'activate_map', map: found, keepTokens: true }).then(function () {
-          toast('Mapa "' + found.name + '" ativado!');
-          fetchVttState(false);
-        }).catch(function (err) { toast(err.message); });
-      };
-    }
+    els = {
+      shell: $('vtt-shell'),
+      viewport: $('vtt-viewport'),
+      world: $('vtt-world'),
+      stage: $('vtt-stage'),
+      bgSlot: $('vtt-bg-slot'),
+      grid: $('vtt-grid'),
+      tokens: $('vtt-tokens'),
+      fog: $('vtt-fog'),
+      fogRect: $('vtt-fog-rect'),
+      measure: $('vtt-measure'),
+      rulerPill: $('vtt-ruler-pill'),
+      pings: $('vtt-pings'),
+      initStrip: $('vtt-init-strip'),
+      dock: $('vtt-dock'),
+      subbar: $('vtt-subbar'),
+      hudBottom: $('vtt-hud-bottom'),
+      popover: $('vtt-popover'),
+      drawer: $('vtt-drawer'),
+      drawerOpenBtn: $('vtt-drawer-open-btn'),
+      drawerTabs: $('vtt-drawer-tabs'),
+      drawerBody: $('vtt-drawer-body'),
+      zoomVal: null
+    };
 
-    var imgEl = document.getElementById('vtt-map-img');
-    if (imgEl) {
-      if (imgEl.complete) updateStageOnly();
-      else imgEl.onload = updateStageOnly;
-    }
+    loadedBgUrl = '__init__';
+    needsAutoFit = true;
+    mounted = true;
 
-    bindStageInteractions();
+    bindViewportEvents();
+    renderAllVttParts();
+
+    if (window.PlayModule) {
+      window.PlayModule.renderInitStrip(els.initStrip);
+    }
   }
 
-  function updateStageOnly() {
-    var stage = document.getElementById('vtt-stage');
-    var imgEl = document.getElementById('vtt-map-img');
-    var gridEl = document.getElementById('vtt-grid');
-    var tokensEl = document.getElementById('vtt-tokens');
-    var fogEl = document.getElementById('vtt-fog');
-    if (!stage || !imgEl || !gridEl || !tokensEl || !fogEl) return;
+  function unmountTableShell() {
+    mounted = false;
+    els = {};
+    selectedTokId = '';
+    panState = null;
+    dragTok = null;
+    measureState = null;
+    fogStroke = null;
+    fogRectState = null;
+    activePointers.clear();
+  }
 
-    var w = imgEl.clientWidth;
-    var h = imgEl.clientHeight;
-    if (!w || !h) return;
+  // ── Atualizações Cirúrgicas de Cada Camada do VTT ─────────────────────────
+  function renderAllVttParts() {
+    if (!mounted) return;
+    renderBackground();
+    renderGridStyle();
+    renderFogCanvas();
+    renderTokensLayer();
+    renderDock();
+    renderSubbar();
+    renderHudBottom();
+    renderDrawerChrome();
+    renderDrawerBody();
+    renderPopover();
+    updateViewportCursor();
+  }
 
-    var cols = Number(V.map.grid) || 0;
-    var cellPx = cols > 0 ? w / cols : 0;
-    gridEl.style.backgroundImage = cellPx > 0
-      ? 'linear-gradient(rgba(255,255,255,0.16) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.16) 1px, transparent 1px)'
-      : 'none';
-    gridEl.style.backgroundSize = cellPx + 'px ' + cellPx + 'px';
+  function updateViewportCursor() {
+    if (!els.viewport) return;
+    els.viewport.className = 'vtt-viewport tool-' + activeTool + (panState || spaceDown ? ' panning' : '');
+  }
 
-    tokensEl.innerHTML = (V.map.tokens || []).map(function (tok) {
-      var canMove = V.isMaster || tok.owner === V.me.id;
-      var moveRule = window.Play && canMove ? window.Play.moveRule(tok.id, V.isMaster) : null;
-      var locked = moveRule && !moveRule.allowed;
-      var szFactor = Math.max(1, Number(tok.size) || 1);
-      var pxSize = cellPx > 0 ? Math.max(28, cellPx * szFactor * 0.88) : Math.max(32, w * 0.042 * szFactor);
-      return '<div class="vtt-token' + (canMove ? ' movable' : '') + (locked ? ' locked' : '') + (window.Play && window.Play.currentTokenId() === tok.id ? ' active-turn' : '') + '" data-tok-id="' + esc(tok.id) + '" style="left:' + tok.x + '%; top:' + tok.y + '%; width:' + pxSize + 'px; height:' + pxSize + 'px; --ring:' + esc(tok.color || '#d8b45a') + ';">' +
-        (tok.kind === 'npc' && (V.isMaster || tok.hp !== undefined) ? '<span class="vtt-token-hp">' + (tok.hp ?? 0) + '/' + (tok.mhp ?? 0) + '</span>' : '') +
-        (tok.avatar ? '<img src="' + esc(tok.avatar) + '" alt="">' : '<span>' + esc((tok.name || '?').slice(0, 2).toUpperCase()) + '</span>') +
-        '<span class="vtt-token-label">' + esc(tok.name) + '</span>' +
+  function renderBackground() {
+    const map = getMap();
+    const bg = map.bg || '';
+    if (bg === loadedBgUrl) return;
+    loadedBgUrl = bg;
+
+    if (!bg) {
+      stageSize = { w: 1200, h: 760 };
+      els.bgSlot.innerHTML =
+        '<div class="vtt-empty-bg">' +
+        '<strong>' + App.esc(map.name || 'Mesa Principal') + '</strong>' +
+        '<span>' + (App.isMaster() ? 'Abra "Mapas & NPCs" para ativar um mapa com imagem ou use esta grade livre.' : 'Aguardando o Mestre projetar o mapa da cena.') + '</span>' +
         '</div>';
+      renderGridStyle();
+      renderFogCanvas();
+      renderTokensLayer();
+      if (needsAutoFit) {
+        needsAutoFit = false;
+        requestAnimationFrame(fitToScreen);
+      }
+      return;
+    }
+
+    const img = document.createElement('img');
+    img.className = 'vtt-bg-img';
+    img.alt = map.name || 'Mapa';
+    img.draggable = false;
+    img.onload = function () {
+      if (!mounted) return;
+      stageSize = { w: img.naturalWidth || 1200, h: img.naturalHeight || 760 };
+      renderGridStyle();
+      renderFogCanvas();
+      renderTokensLayer();
+      if (needsAutoFit) {
+        needsAutoFit = false;
+        fitToScreen();
+      }
+    };
+    img.src = bg;
+    els.bgSlot.innerHTML = '';
+    els.bgSlot.appendChild(img);
+  }
+
+  function renderGridStyle() {
+    if (!els.grid) return;
+    const map = getMap();
+    const cols = Number(map.grid) || 0;
+    if (!cols) {
+      els.grid.style.display = 'none';
+      return;
+    }
+    els.grid.style.display = 'block';
+    const cpx = stageSize.w / cols;
+    els.grid.style.setProperty('--cell-px', cpx.toFixed(2) + 'px');
+    els.grid.style.setProperty('--grid-rgba', hexToRgba(map.gridColor || '#ffffff', map.gridOpacity ?? 0.16));
+    els.grid.style.setProperty('--grid-ox', (Number(map.gridOffsetX) || 0) + 'px');
+    els.grid.style.setProperty('--grid-oy', (Number(map.gridOffsetY) || 0) + 'px');
+  }
+
+  // ── Névoa de Guerra (Canvas com Traços, Retângulo e Preview em Tempo Real) ─
+  function renderFogCanvas(liveStroke) {
+    if (!els.fog) return;
+    const map = getMap();
+    const fog = map.fog || { on: false, ops: [] };
+    const ctx = els.fog.getContext('2d');
+
+    if (!fog.on) {
+      els.fog.style.display = 'none';
+      ctx.clearRect(0, 0, els.fog.width, els.fog.height);
+      return;
+    }
+
+    els.fog.style.display = 'block';
+    const maxW = 1400;
+    const ratio = Math.min(1, maxW / stageSize.w);
+    const cw = Math.max(1, Math.round(stageSize.w * ratio));
+    const ch = Math.max(1, Math.round(stageSize.h * ratio));
+    if (els.fog.width !== cw || els.fog.height !== ch) {
+      els.fog.width = cw;
+      els.fog.height = ch;
+    }
+
+    const fogColor = App.isMaster() ? 'rgba(6, 4, 3, 0.54)' : 'rgba(6, 4, 3, 0.985)';
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillStyle = fogColor;
+    ctx.fillRect(0, 0, cw, ch);
+
+    const drawOp = function (op) {
+      if (!op) return;
+      const isReveal = op.mode === 'reveal' || op.m === 'r' || op.m === 'reveal';
+      ctx.globalCompositeOperation = isReveal ? 'destination-out' : 'source-over';
+      ctx.fillStyle = fogColor;
+      ctx.strokeStyle = fogColor;
+
+      if (op.shape === 'rect') {
+        const rx = (op.x / 100) * cw;
+        const ry = (op.y / 100) * ch;
+        const rw = (op.w / 100) * cw;
+        const rh = (op.h / 100) * ch;
+        ctx.fillRect(rx, ry, rw, rh);
+        return;
+      }
+
+      if (op.shape === 'brush' && Array.isArray(op.pts) && op.pts.length) {
+        const radius = Math.max(4, ((Number(op.r) || 5) / 100) * cw);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = radius * 2;
+        if (op.pts.length === 1) {
+          ctx.beginPath();
+          ctx.arc((op.pts[0][0] / 100) * cw, (op.pts[0][1] / 100) * ch, radius, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo((op.pts[0][0] / 100) * cw, (op.pts[0][1] / 100) * ch);
+          for (let i = 1; i < op.pts.length; i++) {
+            ctx.lineTo((op.pts[i][0] / 100) * cw, (op.pts[i][1] / 100) * ch);
+          }
+          ctx.stroke();
+        }
+        return;
+      }
+
+      // Retrocompatibilidade com pontos soltos antigos { x, y, r, m }
+      if (op.x !== undefined && op.y !== undefined) {
+        const radius = Math.max(4, ((Number(op.r) || 4) / 100) * cw);
+        ctx.beginPath();
+        ctx.arc((op.x / 100) * cw, (op.y / 100) * ch, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    const ops = Array.isArray(fog.ops) ? fog.ops : [];
+    for (let i = 0; i < ops.length; i++) drawOp(ops[i]);
+    if (liveStroke) drawOp(liveStroke);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // ── Camada de Tokens ──────────────────────────────────────────────────────
+  function tokenHpBarHtml(tok) {
+    const master = App.isMaster();
+    if (tok.kind === 'player' || (tok.kind === 'npc' && (master || tok.hp !== undefined))) {
+      const mhp = Number(tok.mhp) || 0;
+      const hp = Number(tok.hp) || 0;
+      if (mhp <= 0) return '';
+      const pct = App.clamp(Math.round((hp / mhp) * 100), 0, 100);
+      const cls = pct >= 60 ? 'good' : (pct >= 30 ? 'warn' : '');
+      return '<div class="tok-hp ' + cls + '" title="PV: ' + hp + '/' + mhp + '"><i style="width:' + pct + '%"></i></div>';
+    }
+    if (tok.kind === 'npc' && tok.hpPct !== undefined) {
+      const pct = App.clamp(Number(tok.hpPct), 0, 100);
+      const cls = pct >= 60 ? 'good' : (pct >= 30 ? 'warn' : '');
+      return '<div class="tok-hp ' + cls + '" title="Estado: ' + App.esc(tok.hpStatus || '') + '"><i style="width:' + pct + '%"></i></div>';
+    }
+    return '';
+  }
+
+  function renderTokensLayer() {
+    if (!els.tokens) return;
+    const map = getMap();
+    const combat = getCombat();
+    const cpx = cellPxSize(map);
+    const activeTurnId = combat.phase === 'running' ? combat.currentTokenId : '';
+
+    let nextTurnId = '';
+    if (combat.phase === 'running' && combat.order && combat.order.length > 1) {
+      const curIdx = combat.order.findIndex(function (e) { return e.tokenId === activeTurnId; });
+      if (curIdx >= 0) {
+        for (let step = 1; step < combat.order.length; step++) {
+          const cand = combat.order[(curIdx + step) % combat.order.length];
+          if (cand && cand.alive) {
+            nextTurnId = cand.tokenId;
+            break;
+          }
+        }
+      }
+    }
+
+    const html = (map.tokens || []).map(function (tok) {
+      const sizePx = Math.max(28, Math.round(cpx * (Number(tok.size) || 1) * 0.92));
+      const initials = (tok.name || '?').trim().slice(0, 2).toUpperCase();
+      const isDown = tok.kind === 'npc' && (tok.alive === false || (tok.hp !== undefined && Number(tok.hp) <= 0));
+      const isSel = tok.id === selectedTokId;
+      const isTurn = tok.id === activeTurnId;
+      const isNext = tok.id === nextTurnId && !isTurn;
+
+      const condsHtml = (tok.conditions || []).length
+        ? '<div class="tok-conds">' +
+          tok.conditions.map(function (cid) {
+            const c = App.CONDITIONS.find(function (x) { return x.id === cid; });
+            return c ? '<span class="tok-cond" title="' + App.esc(c.label) + '">' + c.icon + '</span>' : '';
+          }).join('') +
+          '</div>'
+        : '';
+
+      const classes = [
+        'vtt-tok',
+        isSel ? 'selected' : '',
+        tok.hidden ? 'is-hidden' : '',
+        isDown ? 'is-down' : '',
+        isTurn ? 'is-turn' : '',
+        isNext ? 'is-next' : ''
+      ].filter(Boolean).join(' ');
+
+      return (
+        '<div class="' + classes + '" data-tok-id="' + App.esc(tok.id) + '" style="left:' + tok.x + '%;top:' + tok.y + '%;width:' + sizePx + 'px;height:' + sizePx + 'px;--tok-col:' + App.esc(tok.color || '#2e6f95') + '">' +
+        '<div class="tok-disc">' +
+        (tok.avatar ? '<img src="' + App.esc(tok.avatar) + '" alt="">' : '<span class="tok-init">' + App.esc(initials) + '</span>') +
+        '</div>' +
+        (tok.hidden ? '<span class="tok-eye" title="Oculto para jogadores">👁️</span>' : '') +
+        condsHtml +
+        tokenHpBarHtml(tok) +
+        '<span class="tok-label">' + App.esc(tok.name) + '</span>' +
+        '</div>'
+      );
     }).join('');
 
-    var fog = V.map.fog || { on: false, ops: [] };
-    fogEl.className = 'vtt-fog' + (V.isMaster && (V.tool === 'reveal' || V.tool === 'cover') ? ' painting' : '');
-    if (!fog.on) {
-      fogEl.style.display = 'none';
+    els.tokens.innerHTML = html;
+  }
+
+  // ── Medição (Régua, Círculo, Cone e Arraste de Token) ─────────────────────
+  function drawMeasureOverlay(x1Pct, y1Pct, x2Pct, y2Pct, shape, extraLabel) {
+    if (!els.measure || !els.rulerPill) return;
+    const map = getMap();
+    const p1 = pctToStagePx(x1Pct, y1Pct);
+    const p2 = pctToStagePx(x2Pct, y2Pct);
+    const meters = distMetersBetweenPct(x1Pct, y1Pct, x2Pct, y2Pct, map);
+    const cells = Math.round((meters / (Number(map.cellMeters) || 1.5)) * 10) / 10;
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const radiusPx = Math.hypot(dx, dy);
+
+    els.measure.setAttribute('viewBox', '0 0 ' + stageSize.w + ' ' + stageSize.h);
+    let svgInner = '';
+
+    if (shape === 'circle') {
+      svgInner =
+        '<circle cx="' + p1.x + '" cy="' + p1.y + '" r="' + radiusPx + '" fill="rgba(217,50,63,0.18)" stroke="#f6e2a8" stroke-width="2.5" stroke-dasharray="8 6"/>' +
+        '<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="#f6e2a8" stroke-width="2"/>' +
+        '<circle cx="' + p1.x + '" cy="' + p1.y + '" r="4" fill="#f6e2a8"/>';
+    } else if (shape === 'cone') {
+      const angle = Math.atan2(dy, dx);
+      const spread = (53 * Math.PI) / 360; // cone 53° padrão RPG
+      const ax = p1.x + Math.cos(angle - spread) * radiusPx;
+      const ay = p1.y + Math.sin(angle - spread) * radiusPx;
+      const bx = p1.x + Math.cos(angle + spread) * radiusPx;
+      const by = p1.y + Math.sin(angle + spread) * radiusPx;
+      svgInner =
+        '<polygon points="' + p1.x + ',' + p1.y + ' ' + ax + ',' + ay + ' ' + bx + ',' + by + '" fill="rgba(232,121,58,0.24)" stroke="#f6e2a8" stroke-width="2.5"/>' +
+        '<circle cx="' + p1.x + '" cy="' + p1.y + '" r="4" fill="#f6e2a8"/>';
+    } else {
+      svgInner =
+        '<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="#000" stroke-width="5" stroke-linecap="round" opacity="0.6"/>' +
+        '<line x1="' + p1.x + '" y1="' + p1.y + '" x2="' + p2.x + '" y2="' + p2.y + '" stroke="#f6e2a8" stroke-width="2.5" stroke-dasharray="8 6" stroke-linecap="round"/>' +
+        '<circle cx="' + p1.x + '" cy="' + p1.y + '" r="4.5" fill="#f6e2a8"/>' +
+        '<circle cx="' + p2.x + '" cy="' + p2.y + '" r="4.5" fill="#e03c49"/>';
+    }
+
+    els.measure.innerHTML = svgInner;
+    els.rulerPill.hidden = false;
+    els.rulerPill.style.left = x2Pct + '%';
+    els.rulerPill.style.top = y2Pct + '%';
+    els.rulerPill.textContent = (Math.round(meters * 10) / 10) + 'm (' + cells + ' qd)' + (extraLabel ? ' · ' + extraLabel : '');
+  }
+
+  function clearMeasureOverlay() {
+    if (els.measure) els.measure.innerHTML = '';
+    if (els.rulerPill) els.rulerPill.hidden = true;
+  }
+
+  // ── Ping Visual no Mapa ───────────────────────────────────────────────────
+  function showPingEffect(ping) {
+    if (!mounted || !els.pings || !ping || !ping.id) return;
+    if (Date.now() - Number(ping.at || 0) > 9000) return;
+    const node = document.createElement('div');
+    node.className = 'vtt-ping';
+    node.style.left = ping.x + '%';
+    node.style.top = ping.y + '%';
+    node.style.setProperty('--ping-col', ping.color || '#f6e2a8');
+    node.innerHTML = '<span>' + App.esc(ping.who || 'Ping') + '</span>';
+    els.pings.appendChild(node);
+    setTimeout(function () { node.remove(); }, 4200);
+  }
+
+  async function sendPingAt(xPct, yPct) {
+    const me = App.getUser();
+    const localPing = {
+      id: 'local_' + Date.now(),
+      x: xPct,
+      y: yPct,
+      who: me ? me.name : 'Ping',
+      color: App.isMaster() ? '#f6e2a8' : '#e03c49',
+      at: Date.now()
+    };
+    showPingEffect(localPing);
+    try {
+      const res = await App.api('vtt/ping', 'POST', { x: xPct, y: yPct });
+      if (res.ping) lastPingId = res.ping.id;
+    } catch {
+      // ignora erro de ping
+    }
+  }
+
+  // ── Dock de Ferramentas, Sub-barra e HUD Inferior ─────────────────────────
+  function renderDock() {
+    if (!els.dock) return;
+    const master = App.isMaster();
+    const btn = function (tool, icon, title) {
+      return '<button type="button" class="dock-btn ' + (activeTool === tool ? 'on' : '') + '" data-tool="' + tool + '" title="' + App.esc(title) + '">' + icon + '</button>';
+    };
+
+    els.dock.innerHTML =
+      btn('move', '✋', 'Selecionar e Mover Tokens (M)') +
+      btn('pan', '🧭', 'Arrastar Câmera / Pan (Espaço)') +
+      btn('ruler', '📏', 'Régua e Áreas de Efeito (R)') +
+      btn('ping', '📍', 'Ping no Mapa — chamar atenção (P)') +
+      '<div class="dock-sep"></div>' +
+      '<button type="button" class="dock-btn ' + (App.prefs.snapGrid ? 'on' : '') + '" data-vtt-act="toggle-snap" title="Encaixe automático na grade (Snap-to-Grid)">🧲</button>' +
+      (master
+        ? '<div class="dock-sep"></div>' +
+          btn('fog-reveal', '🔦', 'Névoa: Pincel Revelar') +
+          btn('fog-cover', '🌫️', 'Névoa: Pincel Cobrir') +
+          btn('fog-rect-reveal', '⬜', 'Névoa: Retângulo Revelar Sala') +
+          btn('fog-rect-cover', '⬛', 'Névoa: Retângulo Cobrir Área')
+        : '');
+  }
+
+  function renderSubbar() {
+    if (!els.subbar) return;
+    if (activeTool === 'ruler') {
+      els.subbar.hidden = false;
+      els.subbar.innerHTML =
+        '<span>Medição:</span>' +
+        '<button type="button" class="bt sm ' + (rulerShape === 'line' ? 'gold' : '') + '" data-ruler-shape="line">Linha</button>' +
+        '<button type="button" class="bt sm ' + (rulerShape === 'circle' ? 'gold' : '') + '" data-ruler-shape="circle">Círculo</button>' +
+        '<button type="button" class="bt sm ' + (rulerShape === 'cone' ? 'gold' : '') + '" data-ruler-shape="cone">Cone</button>';
       return;
     }
-    fogEl.style.display = 'block';
-    fogEl.style.opacity = V.isMaster ? '0.52' : '1';
-    fogEl.width = w;
-    fogEl.height = h;
-    var ctx = fogEl.getContext('2d');
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = '#070403';
-    ctx.fillRect(0, 0, w, h);
 
-    (fog.ops || []).forEach(function (op) {
-      var x = (op[0] / 100) * w;
-      var y = (op[1] / 100) * h;
-      var r = (op[2] / 100) * w;
-      var reveal = op[3] === 1;
-      ctx.globalCompositeOperation = reveal ? 'destination-out' : 'source-over';
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-    });
+    if (App.isMaster() && activeTool.startsWith('fog-')) {
+      const map = getMap();
+      const opsCount = (map.fog && map.fog.ops ? map.fog.ops.length : 0);
+      els.subbar.hidden = false;
+      els.subbar.innerHTML =
+        (activeTool === 'fog-reveal' || activeTool === 'fog-cover'
+          ? '<label style="display:flex;align-items:center;gap:6px">Pincel <input type="range" id="fog-size-range" min="1.5" max="16" step="0.5" value="' + fogBrushPct + '"></label>'
+          : '<span>Arraste para marcar o retângulo</span>') +
+        '<button type="button" class="bt sm" data-fog-op="undo"' + (opsCount ? '' : ' disabled') + ' title="Desfazer último traço (Ctrl+Z)">↩️ Desfazer</button>' +
+        '<button type="button" class="bt sm" data-fog-op="cover_all">🌑 Cobrir Tudo</button>' +
+        '<button type="button" class="bt sm" data-fog-op="reveal_all">☀️ Revelar Tudo</button>';
+      return;
+    }
+
+    els.subbar.hidden = true;
+    els.subbar.innerHTML = '';
   }
 
-  function bindStageInteractions() {
-    var stage = document.getElementById('vtt-stage');
-    var tokensEl = document.getElementById('vtt-tokens');
-    var fogEl = document.getElementById('vtt-fog');
-    var rulerEl = document.getElementById('vtt-ruler');
-    var brushEl = document.getElementById('vtt-brush');
-    if (!stage || !tokensEl || !fogEl) return;
-
-    var draggingTok = null;
-    var originPct = null;
-    var rulerStart = null;
-    var painting = false;
-    var pendingOps = [];
-
-    function toPct(clientX, clientY) {
-      var rect = stage.getBoundingClientRect();
-      return {
-        x: Math.max(1, Math.min(99, ((clientX - rect.left) / rect.width) * 100)),
-        y: Math.max(1, Math.min(99, ((clientY - rect.top) / rect.height) * 100))
-      };
-    }
-
-    function distMeters(p1, p2) {
-      var cols = Number(V.map.grid) || 24;
-      var metersPerCell = Number(V.map.cellMeters) || 1.5;
-      var ratio = stage.clientHeight / Math.max(1, stage.clientWidth);
-      var dx = ((p2.x - p1.x) / 100) * cols;
-      var dy = ((p2.y - p1.y) / 100) * cols * ratio;
-      return Math.hypot(dx, dy) * metersPerCell;
-    }
-
-    function drawRuler(p1, p2, limit) {
-      if (!rulerEl) return;
-      var w = stage.clientWidth;
-      var h = stage.clientHeight;
-      rulerEl.setAttribute('width', w);
-      rulerEl.setAttribute('height', h);
-      var x1 = (p1.x / 100) * w;
-      var y1 = (p1.y / 100) * h;
-      var x2 = (p2.x / 100) * w;
-      var y2 = (p2.y / 100) * h;
-      var m = distMeters(p1, p2);
-      var circle = '';
-      if (limit != null && V.map.grid) {
-        var rPx = (limit / (Number(V.map.cellMeters) || 1.5)) * (w / Number(V.map.grid));
-        circle = '<circle cx="' + x1 + '" cy="' + y1 + '" r="' + rPx + '" fill="rgba(246,226,168,0.08)" stroke="#f6e2a8" stroke-width="2" stroke-dasharray="6 4"/>';
-      }
-      var lbl = m.toFixed(1).replace('.', ',') + 'm' + (limit != null ? ' / ' + limit.toFixed(1).replace('.', ',') + 'm' : '');
-      rulerEl.innerHTML = circle +
-        '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="#f6e2a8" stroke-width="3"/>' +
-        '<text x="' + (x2 + 12) + '" y="' + (y2 - 12) + '" fill="#f6e2a8" font-size="14" font-weight="700" stroke="#000" stroke-width="3" paint-order="stroke">' + lbl + '</text>';
-    }
-
-    function clearRuler() {
-      if (rulerEl) rulerEl.innerHTML = '';
-    }
-
-    stage.onpointerdown = function (e) {
-      if (V.tool === 'ruler') {
-        rulerStart = toPct(e.clientX, e.clientY);
-        stage.setPointerCapture(e.pointerId);
-        return;
-      }
-
-      if (V.isMaster && (V.tool === 'reveal' || V.tool === 'cover')) {
-        painting = true;
-        stage.setPointerCapture(e.pointerId);
-        paintAt(e);
-        return;
-      }
-
-      var tokEl = e.target.closest('.vtt-token.movable');
-      if (!tokEl) return;
-      var tokData = (V.map.tokens || []).find(function (t) { return t.id === tokEl.dataset.tokId; });
-      if (!tokData) return;
-
-      var rule = window.Play ? window.Play.moveRule(tokData.id, V.isMaster) : null;
-      if (rule && !rule.allowed) {
-        toast(rule.reason);
-        return;
-      }
-      draggingTok = { el: tokEl, data: tokData, limit: rule ? rule.remaining : null };
-      V.dragging = true;
-      originPct = { x: tokData.x, y: tokData.y };
-      stage.setPointerCapture(e.pointerId);
-    };
-
-    stage.onpointermove = function (e) {
-      if (V.isMaster && (V.tool === 'reveal' || V.tool === 'cover') && brushEl) {
-        var rect = stage.getBoundingClientRect();
-        var px = (V.brush * 2 * stage.clientWidth) / 100;
-        brushEl.style.display = 'block';
-        brushEl.style.width = px + 'px';
-        brushEl.style.height = px + 'px';
-        brushEl.style.left = ((e.clientX - rect.left) / V.zoom) + 'px';
-        brushEl.style.top = ((e.clientY - rect.top) / V.zoom) + 'px';
-      } else if (brushEl) {
-        brushEl.style.display = 'none';
-      }
-
-      if (rulerStart) {
-        drawRuler(rulerStart, toPct(e.clientX, e.clientY), null);
-        return;
-      }
-
-      if (painting) {
-        paintAt(e);
-        return;
-      }
-
-      if (!draggingTok) return;
-      var target = toPct(e.clientX, e.clientY);
-      var limit = draggingTok.limit;
-      if (limit !== null) {
-        var d = distMeters(originPct, target);
-        if (d > limit && d > 0) {
-          var f = limit / d;
-          target.x = originPct.x + (target.x - originPct.x) * f;
-          target.y = originPct.y + (target.y - originPct.y) * f;
-        }
-      }
-      draggingTok.el.style.left = target.x + '%';
-      draggingTok.el.style.top = target.y + '%';
-      drawRuler(originPct, target, limit);
-    };
-
-    stage.onpointerup = function () {
-      if (rulerStart) {
-        rulerStart = null;
-        clearRuler();
-        return;
-      }
-
-      if (painting) {
-        painting = false;
-        if (pendingOps.length) {
-          var batch = pendingOps.slice();
-          pendingOps = [];
-          lockRefreshUntil = Date.now() + 2000;
-          api('vtt/fog', 'POST', { ops: batch }).catch(function (err) { toast(err.message); });
-        }
-        return;
-      }
-
-      if (!draggingTok) return;
-      var nx = parseFloat(draggingTok.el.style.left);
-      var ny = parseFloat(draggingTok.el.style.top);
-      var moved = distMeters(originPct, { x: nx, y: ny });
-      draggingTok.data.x = nx;
-      draggingTok.data.y = ny;
-      var id = draggingTok.data.id;
-      draggingTok = null;
-      clearRuler();
-      V.dragging = false;
-      lockRefreshUntil = Date.now() + 2500;
-      api('vtt/move', 'POST', { id: id, x: nx, y: ny, meters: Number(moved.toFixed(2)) }).then(function () {
-        if (window.Play) window.Play.refresh();
-      }).catch(function (err) {
-        toast(err.message);
-        lockRefreshUntil = 0;
-        fetchVttState(true);
-      });
-    };
-
-    stage.onpointercancel = function () {
-      draggingTok = null;
-      rulerStart = null;
-      painting = false;
-      pendingOps = [];
-      V.dragging = false;
-      clearRuler();
-      updateStageOnly();
-    };
-
-    function paintAt(e) {
-      var p = toPct(e.clientX, e.clientY);
-      var op = [Number(p.x.toFixed(2)), Number(p.y.toFixed(2)), V.brush, V.tool === 'reveal' ? 1 : 0];
-      V.map.fog = V.map.fog || { on: true, ops: [] };
-      V.map.fog.on = true;
-      V.map.fog.ops.push(op);
-      pendingOps.push(op);
-      updateStageOnly();
-    }
+  function renderHudBottom() {
+    if (!els.hudBottom) return;
+    const map = getMap();
+    els.hudBottom.innerHTML =
+      '<span class="scene-badge" title="' + App.esc(map.name) + '">🗺️ ' + App.esc(map.name || 'Mesa') + '</span>' +
+      '<button type="button" class="bt sm x" data-vtt-act="zoom-out" title="Diminuir zoom">−</button>' +
+      '<span class="zoom-val" id="vtt-zoom-val">' + Math.round(cam.scale * 100) + '%</span>' +
+      '<button type="button" class="bt sm x" data-vtt-act="zoom-in" title="Aumentar zoom">+</button>' +
+      '<button type="button" class="bt sm x" data-vtt-act="fit-screen" title="Centralizar e ajustar mapa à tela">⛶</button>';
+    els.zoomVal = $('vtt-zoom-val');
   }
 
-  /* ═══════════════════════════════════════════════════════════════
-     ABA 2: MAPAS & NPCS (BIBLIOTECA PERSISTENTE DO MESTRE)
-     ═══════════════════════════════════════════════════════════════ */
-  function renderLibrary() {
-    if (!app) return;
-    if (sbar) sbar.hidden = true;
-    document.getElementById('bgi').style.backgroundImage = '';
-    app.className = 'wrap single vtt-active';
-    ensureNavButtons();
+  // ── Gaveta Lateral Recolhível ─────────────────────────────────────────────
+  function renderDrawerChrome() {
+    if (!els.drawer || !els.drawerTabs) return;
+    els.drawer.classList.toggle('collapsed', !drawerOpen);
+    if (els.drawerOpenBtn) els.drawerOpenBtn.hidden = drawerOpen;
 
-    var maps = V.library.maps || [];
-    var npcs = V.library.npcs || [];
-    var editMap = maps.find(function (x) { return x.id === V.editMapId; }) || null;
-    var editNpc = npcs.find(function (x) { return x.id === V.editNpcId; }) || null;
+    const master = App.isMaster();
+    if (!master && (drawerTab === 'spawn' || drawerTab === 'settings')) {
+      drawerTab = 'scene';
+    }
 
-    var mapPreview = V.draftMapImg || (editMap && editMap.bg) || '';
-    var npcPreview = V.draftNpcImg || (editNpc && editNpc.avatar) || '';
+    const tabs = [
+      { id: 'scene', label: '🎭 Cena' },
+      { id: 'sheet', label: '📜 Ficha' }
+    ];
+    if (master) {
+      tabs.push({ id: 'spawn', label: '➕ Invocar' });
+      tabs.push({ id: 'settings', label: '⚙️ Mesa' });
+    }
 
-    app.innerHTML =
-      '<div class="vtt-lib-grid">' +
-      /* COLUNA ESQUERDA: MAPAS */
-      '<section class="pn paper-pn">' +
-      '<h2>🗺️ Biblioteca de Mapas <small>' + maps.length + '</small></h2>' +
-      '<form id="vtt-map-form" class="vtt-form-box">' +
-      '<strong>' + (editMap ? '✏️ Editando Mapa' : '+ Cadastrar Novo Mapa') + '</strong>' +
-      '<div><label class="lab">Nome do Mapa</label><input id="lib-map-name" value="' + esc(editMap ? editMap.name : '') + '" placeholder="Ex: Taverna Velha / Floresta" required></div>' +
-      '<div class="vtt-preview-box" id="lib-map-prev">' + (mapPreview ? '<img src="' + esc(mapPreview) + '" alt="">' : 'Pré-visualização do mapa') + '</div>' +
-      '<div class="vtt-form-row">' +
-      '<button type="button" class="bt" data-vtt-pick="map">📁 Enviar Imagem</button>' +
-      '<input id="lib-map-url" value="' + esc(mapPreview.startsWith('data:') ? '' : mapPreview) + '" placeholder="Ou cole o link (URL) da imagem">' +
-      '</div>' +
-      '<div class="vtt-form-row">' +
-      '<div><label class="lab">Colunas do Grid (0 = sem)</label><input id="lib-map-grid" type="number" min="0" max="80" value="' + (editMap ? editMap.grid : 24) + '"></div>' +
-      '<div><label class="lab">Metros por Quadrado</label><input id="lib-map-meters" type="number" step="0.5" min="0.5" value="' + (editMap ? (editMap.cellMeters || 1.5) : 1.5) + '"></div>' +
-      '</div>' +
-      '<label style="display:flex; align-items:center; gap:8px; cursor:pointer;"><input id="lib-map-fog" type="checkbox" style="width:auto;"' + (editMap && editMap.fogOn ? ' checked' : '') + '> Iniciar com Névoa de Guerra coberta</label>' +
-      '<div style="display:flex; gap:8px;">' +
-      '<button type="submit" class="bt" style="flex:1;">' + (editMap ? 'Salvar Alterações' : 'Salvar Mapa') + '</button>' +
-      (editMap ? '<button type="button" class="bt" data-vtt-act="cancel-edit-map">Cancelar</button>' : '') +
-      '</div>' +
-      '</form>' +
+    els.drawerTabs.innerHTML = tabs.map(function (t) {
+      return '<button type="button" class="bt ' + (drawerTab === t.id ? 'on' : '') + '" data-drawer-tab="' + t.id + '">' + t.label + '</button>';
+    }).join('');
+  }
 
-      '<div class="vtt-saved-list">' +
-      (maps.length
-        ? maps.map(function (mp) {
-            return '<div class="vtt-saved-card">' +
-              '<div class="vtt-saved-thumb">' + (mp.bg ? '<img src="' + esc(mp.bg) + '" alt="">' : '🗺️') + '</div>' +
-              '<div class="vtt-saved-meta"><strong>' + esc(mp.name) + '</strong><small>Grid: ' + (mp.grid || 0) + ' cols · ' + (mp.cellMeters || 1.5) + 'm</small></div>' +
-              '<div class="vtt-card-actions">' +
-              '<button class="bt" data-vtt-act="activate-map" data-id="' + esc(mp.id) + '">▶️ Ativar</button>' +
-              '<button class="bt x" data-vtt-act="edit-map" data-id="' + esc(mp.id) + '" title="Editar">✏️</button>' +
-              '<button class="bt x" data-vtt-act="del-map" data-id="' + esc(mp.id) + '" title="Excluir">×</button>' +
+  function renderDrawerBody() {
+    if (!els.drawerBody) return;
+    const map = getMap();
+    const master = App.isMaster();
+
+    if (drawerTab === 'sheet') {
+      if (window.SheetModule) {
+        window.SheetModule.renderMiniSheet(els.drawerBody);
+      }
+      return;
+    }
+
+    if (drawerTab === 'scene') {
+      const tokens = map.tokens || [];
+      const tokRows = tokens.length
+        ? tokens.map(function (t) {
+            const sub = t.kind === 'player'
+              ? 'PV ' + (t.hp ?? 0) + '/' + (t.mhp ?? 0) + ' · CA ' + (t.ac ?? 10)
+              : (master
+                  ? 'PV ' + (t.hp ?? 0) + '/' + (t.mhp ?? 0) + ' · CA ' + (t.ac ?? 12) + (t.hidden ? ' · 👁️ Oculto' : '')
+                  : (t.hp !== undefined ? 'PV ' + t.hp + '/' + t.mhp : (t.hpStatus || 'Inimigo')));
+            return (
+              '<div class="tok-list-row' + (t.id === selectedTokId ? ' selected' : '') + '" data-select-tok="' + App.esc(t.id) + '">' +
+              '<div class="tok-mini-av" style="--tok-col:' + App.esc(t.color || '#2e6f95') + '">' +
+              (t.avatar ? '<img src="' + App.esc(t.avatar) + '" alt="">' : App.esc((t.name || '?').slice(0, 2).toUpperCase())) +
               '</div>' +
-              '</div>';
+              '<div class="tok-list-info">' +
+              '<strong>' + App.esc(t.name) + '</strong>' +
+              '<small>' + App.esc(sub) + '</small>' +
+              '</div>' +
+              (master && t.kind === 'npc'
+                ? '<button type="button" class="bt sm x" data-quick-hp="' + App.esc(t.id) + ':-1" title="-1 PV">−1</button>' +
+                  '<button type="button" class="bt sm x" data-quick-hp="' + App.esc(t.id) + ':1" title="+1 PV">+1</button>'
+                : '') +
+              '</div>'
+            );
           }).join('')
-        : '<p class="mu">Nenhum mapa armazenado ainda.</p>') +
-      '</div>' +
-      '</section>' +
+        : '<p class="mu" style="margin:0;font-size:.86rem">Nenhum token posicionado na mesa.</p>';
 
-      /* COLUNA DIREITA: NPCS & INIMIGOS */
-      '<section class="pn paper-pn">' +
-      '<h2>👹 Bestiário (NPCs &amp; Inimigos) <small>' + npcs.length + '</small></h2>' +
-      '<form id="vtt-npc-form" class="vtt-form-box">' +
-      '<strong>' + (editNpc ? '✏️ Editando NPC / Inimigo' : '+ Cadastrar NPC / Inimigo') + '</strong>' +
-      '<div style="display:flex; gap:12px; align-items:center;">' +
-      '<div class="vtt-saved-thumb round" id="lib-npc-prev" style="width:68px; height:68px;">' + (npcPreview ? '<img src="' + esc(npcPreview) + '" alt="">' : '👹') + '</div>' +
-      '<div style="flex:1; display:grid; gap:6px;">' +
-      '<input id="lib-npc-name" value="' + esc(editNpc ? editNpc.name : '') + '" placeholder="Nome do NPC ou Inimigo" required>' +
-      '<div class="vtt-form-row">' +
-      '<button type="button" class="bt" data-vtt-pick="npc">📁 Foto</button>' +
-      '<input id="lib-npc-url" value="' + esc(npcPreview.startsWith('data:') ? '' : npcPreview) + '" placeholder="Ou link (URL) da foto">' +
+      els.drawerBody.innerHTML =
+        '<div class="drawer-sec">' +
+        '<h3>📍 Tokens em Cena <small>(' + tokens.length + ')</small></h3>' +
+        tokRows +
+        (master && tokens.some(function (t) { return t.kind === 'npc'; })
+          ? '<button type="button" class="bt sm danger" data-vtt-act="clear-npcs">Limpar Todos os NPCs</button>'
+          : '') +
+        '</div>' +
+        '<div class="drawer-sec">' +
+        '<h3>ℹ️ Regras da Cena</h3>' +
+        '<div style="font:.8rem var(--tp);color:var(--mu)">' +
+        'Escala: 1 quadrado = ' + (map.cellMeters || 1.5) + 'm<br>' +
+        'Movimento fora de combate: <strong style="color:#f6e2a8">' + (map.freeMove !== false ? 'Liberado' : 'Travado pelo Mestre') + '</strong>' +
+        '</div>' +
+        '</div>';
+      return;
+    }
+
+    if (drawerTab === 'spawn' && master) {
+      const roster = getRoster();
+      const lib = getLibrary();
+      const onBoardPlayers = new Set((map.tokens || []).filter(function (t) { return t.kind === 'player'; }).map(function (t) { return t.owner; }));
+
+      const playersHtml = roster.length
+        ? roster.map(function (p) {
+            const onBoard = onBoardPlayers.has(p.id);
+            return (
+              '<div class="tok-list-row">' +
+              '<div class="tok-mini-av" style="--tok-col:#2e6f95">' +
+              (p.avatar ? '<img src="' + App.esc(p.avatar) + '" alt="">' : App.esc((p.charName || '?').slice(0, 2).toUpperCase())) +
+              '</div>' +
+              '<div class="tok-list-info"><strong>' + App.esc(p.charName) + '</strong><small>PV ' + p.hp + '/' + p.mhp + ' · CA ' + p.ac + '</small></div>' +
+              '<button type="button" class="bt sm ' + (onBoard ? 'danger' : 'gold') + '" data-toggle-player="' + App.esc(p.id) + ':' + (onBoard ? 'remove' : 'put') + '">' + (onBoard ? 'Retirar' : 'Colocar') + '</button>' +
+              '</div>'
+            );
+          }).join('')
+        : '<p class="mu" style="margin:0;font-size:.85rem">Nenhum jogador cadastrado.</p>';
+
+      const npcsHtml = lib.npcs.length
+        ? lib.npcs.map(function (n) {
+            return (
+              '<div class="tok-list-row">' +
+              '<div class="tok-mini-av" style="--tok-col:' + App.esc(n.color || '#9e1b1b') + '">' +
+              (n.avatar ? '<img src="' + App.esc(n.avatar) + '" alt="">' : App.esc((n.name || '?').slice(0, 2).toUpperCase())) +
+              '</div>' +
+              '<div class="tok-list-info"><strong>' + App.esc(n.name) + '</strong><small>PV ' + (n.hp ?? 15) + ' · CA ' + (n.ac ?? 12) + '</small></div>' +
+              '<button type="button" class="bt sm gold" data-spawn-npc="' + App.esc(n.id) + '" title="Invocar visível">+</button>' +
+              '<button type="button" class="bt sm" data-spawn-npc-hidden="' + App.esc(n.id) + '" title="Invocar oculto dos jogadores">👁️</button>' +
+              '</div>'
+            );
+          }).join('')
+        : '<p class="mu" style="margin:0;font-size:.85rem">Cadastre inimigos na aba <strong>Mapas &amp; NPCs</strong>.</p>';
+
+      const encsHtml = lib.encounters.length
+        ? '<div class="drawer-sec"><h3>⚔️ Encontros Prontos</h3>' +
+          lib.encounters.map(function (enc) {
+            return (
+              '<div class="tok-list-row">' +
+              '<div class="tok-list-info"><strong>' + App.esc(enc.name) + '</strong><small>' + (enc.items ? enc.items.length : 0) + ' tipos de NPC</small></div>' +
+              '<button type="button" class="bt sm gold" data-launch-enc="' + App.esc(enc.id) + '">Lançar</button>' +
+              '</div>'
+            );
+          }).join('') +
+          '</div>'
+        : '';
+
+      els.drawerBody.innerHTML =
+        '<div class="drawer-sec"><h3>🗡️ Jogadores</h3>' + playersHtml + '</div>' +
+        '<div class="drawer-sec"><h3>👹 Bestiário <button type="button" class="bt sm" data-nav="library">Gerenciar</button></h3>' + npcsHtml + '</div>' +
+        encsHtml;
+      return;
+    }
+
+    if (drawerTab === 'settings' && master) {
+      els.drawerBody.innerHTML =
+        '<div class="drawer-sec">' +
+        '<h3>📐 Calibração do Grid</h3>' +
+        '<div class="vtt-form-grid">' +
+        '<div><label class="lab">Colunas (0 = sem grid)</label><input type="number" min="0" max="120" id="cfg-grid" value="' + (map.grid ?? 24) + '"></div>' +
+        '<div><label class="lab">Metros / quadrado</label><input type="number" step="0.5" min="0.5" max="50" id="cfg-meters" value="' + (map.cellMeters ?? 1.5) + '"></div>' +
+        '<div><label class="lab">Desloc. X (px)</label><input type="number" min="-200" max="200" id="cfg-ox" value="' + (map.gridOffsetX ?? 0) + '"></div>' +
+        '<div><label class="lab">Desloc. Y (px)</label><input type="number" min="-200" max="200" id="cfg-oy" value="' + (map.gridOffsetY ?? 0) + '"></div>' +
+        '<div><label class="lab">Cor do Grid</label><input type="color" id="cfg-gcol" value="' + App.esc(map.gridColor || '#ffffff') + '" style="height:34px;padding:2px"></div>' +
+        '<div><label class="lab">Opacidade (' + Math.round((map.gridOpacity ?? 0.16) * 100) + '%)</label><input type="range" min="0" max="1" step="0.02" id="cfg-gop" value="' + (map.gridOpacity ?? 0.16) + '" style="padding:0;background:none"></div>' +
+        '</div>' +
+        '</div>' +
+
+        '<div class="drawer-sec">' +
+        '<h3>🛡️ Controle dos Jogadores</h3>' +
+        '<label class="vtt-check"><input type="checkbox" id="cfg-freemove"' + (map.freeMove !== false ? ' checked' : '') + '> Permitir movimento livre fora de combate</label>' +
+        '<div>' +
+        '<label class="lab">Vida dos NPCs visível aos jogadores</label>' +
+        '<select id="cfg-npchp">' +
+        '<option value="hidden"' + (map.npcHpMode === 'hidden' ? ' selected' : '') + '>Oculto (sem barra nem número)</option>' +
+        '<option value="bar"' + ((map.npcHpMode || 'bar') === 'bar' ? ' selected' : '') + '>Apenas Barra &amp; Estado (Ileso/Ferido/Crítico)</option>' +
+        '<option value="exact"' + (map.npcHpMode === 'exact' ? ' selected' : '') + '>Número Exato (PV / Máx)</option>' +
+        '</select>' +
+        '</div>' +
+        '<button type="button" class="bt gold" data-vtt-act="save-settings">Salvar Ajustes da Mesa</button>' +
+        '</div>';
+    }
+  }
+
+  // ── Popover Contextual do Token ───────────────────────────────────────────
+  function renderPopover() {
+    if (!els.popover) return;
+    const map = getMap();
+    const tok = (map.tokens || []).find(function (t) { return t.id === selectedTokId; });
+    if (!tok) {
+      els.popover.hidden = true;
+      els.popover.innerHTML = '';
+      return;
+    }
+
+    const master = App.isMaster();
+    const condSet = new Set(tok.conditions || []);
+
+    if (!master) {
+      // Jogadores veem cartão informativo rápido do token clicado
+      const statusTxt = tok.kind === 'player'
+        ? 'PV ' + (tok.hp ?? 0) + '/' + (tok.mhp ?? 0) + ' · CA ' + (tok.ac ?? 10)
+        : (tok.hp !== undefined ? 'PV ' + tok.hp + '/' + tok.mhp : (tok.hpStatus ? 'Estado: ' + tok.hpStatus : 'Criatura em cena'));
+      const condLabels = (tok.conditions || []).map(function (id) {
+        const c = App.CONDITIONS.find(function (x) { return x.id === id; });
+        return c ? c.icon + ' ' + c.label : '';
+      }).filter(Boolean).join(' · ');
+
+      els.popover.hidden = false;
+      els.popover.innerHTML =
+        '<div class="pop-head"><strong>' + App.esc(tok.name) + '</strong><button type="button" class="bt sm x" data-pop-act="close">×</button></div>' +
+        '<div style="font:.84rem var(--tp);color:#f3e2be">' + App.esc(statusTxt) + '</div>' +
+        (condLabels ? '<div style="font-size:.82rem;color:var(--mu)">' + App.esc(condLabels) + '</div>' : '');
+      positionPopover();
+      return;
+    }
+
+    // Mestre vê painel completo de edição rápida
+    els.popover.hidden = false;
+    els.popover.innerHTML =
+      '<div class="pop-head">' +
+      '<strong>' + App.esc(tok.name) + (tok.hidden ? ' 👁️' : '') + '</strong>' +
+      '<button type="button" class="bt sm x" data-pop-act="close">×</button>' +
       '</div>' +
-      '</div>' +
-      '</div>' +
-      '<div class="vtt-form-row" style="grid-template-columns:1fr 1fr 1fr;">' +
-      '<div><label class="lab">HP</label><input id="lib-npc-hp" type="number" min="1" value="' + (editNpc ? editNpc.hp : 20) + '"></div>' +
-      '<div><label class="lab">Tamanho</label><select id="lib-npc-size">' +
-      [1, 2, 3, 4].map(function (sz) {
-        return '<option value="' + sz + '"' + ((editNpc ? editNpc.size : 1) === sz ? ' selected' : '') + '>' + sz + 'x' + sz + '</option>';
+
+      (tok.kind === 'npc'
+        ? '<div class="pop-hp-row">' +
+          '<button type="button" class="bt sm" data-pop-hp="-5">-5</button>' +
+          '<button type="button" class="bt sm" data-pop-hp="-1">-1</button>' +
+          '<input type="number" id="pop-hp-val" value="' + (tok.hp ?? 0) + '" title="Vida atual">' +
+          '<span class="mu">/</span>' +
+          '<input type="number" id="pop-mhp-val" min="1" value="' + (tok.mhp ?? 1) + '" title="Vida máxima">' +
+          '<button type="button" class="bt sm" data-pop-hp="1">+1</button>' +
+          '<button type="button" class="bt sm" data-pop-hp="5">+5</button>' +
+          '</div>' +
+          '<div style="font:.76rem var(--tp);color:var(--mu)">CA ' + (tok.ac ?? 12) + ' · Mov ' + (tok.speed ?? 9) + 'm · Init ' + App.formatSigned(tok.initBonus || 0) + (tok.note ? ' · ' + App.esc(tok.note) : '') + '</div>'
+        : '<div style="font:.8rem var(--tp);color:var(--mu)">Jogador · PV ' + (tok.hp ?? 0) + '/' + (tok.mhp ?? 0) + ' · CA ' + (tok.ac ?? 10) + ' · Mov ' + (tok.speed ?? 9) + 'm</div>') +
+
+      '<div class="pop-cond-grid">' +
+      App.CONDITIONS.map(function (c) {
+        return '<button type="button" class="pop-cond-btn' + (condSet.has(c.id) ? ' on' : '') + '" data-pop-cond="' + c.id + '" title="' + App.esc(c.label) + '"><span>' + c.icon + '</span><span>' + App.esc(c.label.slice(0, 7)) + '</span></button>';
       }).join('') +
-      '</select></div>' +
-      '<div><label class="lab">Cor do Anel</label><input id="lib-npc-color" type="color" value="' + esc(editNpc ? editNpc.color : '#9e1b1b') + '" style="height:34px; padding:2px;"></div>' +
       '</div>' +
-      '<div style="display:flex; gap:8px;">' +
-      '<button type="submit" class="bt" style="flex:1;">' + (editNpc ? 'Salvar Alterações' : 'Salvar NPC') + '</button>' +
-      (editNpc ? '<button type="button" class="bt" data-vtt-act="cancel-edit-npc">Cancelar</button>' : '') +
-      '</div>' +
-      '</form>' +
 
-      '<div class="vtt-saved-list">' +
-      (npcs.length
-        ? npcs.map(function (npc) {
-            return '<div class="vtt-saved-card">' +
-              '<div class="vtt-saved-thumb round" style="border-color:' + esc(npc.color || '#9e1b1b') + ';">' + (npc.avatar ? '<img src="' + esc(npc.avatar) + '" alt="">' : esc((npc.name || 'N').slice(0, 2).toUpperCase())) + '</div>' +
-              '<div class="vtt-saved-meta"><strong>' + esc(npc.name) + '</strong><small>HP: ' + (npc.hp || 20) + ' · Tamanho: ' + (npc.size || 1) + 'x' + (npc.size || 1) + '</small></div>' +
-              '<div class="vtt-card-actions">' +
-              '<button class="bt" data-vtt-act="spawn-npc" data-id="' + esc(npc.id) + '">⚔️ Invocar</button>' +
-              '<button class="bt x" data-vtt-act="edit-npc" data-id="' + esc(npc.id) + '" title="Editar">✏️</button>' +
-              '<button class="bt x" data-vtt-act="del-npc" data-id="' + esc(npc.id) + '" title="Excluir">×</button>' +
-              '</div>' +
-              '</div>';
-          }).join('')
-        : '<p class="mu">Nenhum NPC ou inimigo armazenado ainda.</p>') +
+      '<div class="pop-row">' +
+      '<span style="font:.76rem var(--tp);color:var(--mu)">Tam:</span>' +
+      [1, 2, 3, 4].map(function (sz) {
+        return '<button type="button" class="bt sm ' + ((Number(tok.size) || 1) === sz ? 'gold' : '') + '" data-pop-size="' + sz + '">' + sz + '×' + sz + '</button>';
+      }).join('') +
       '</div>' +
-      '</section>' +
+
+      '<div class="pop-colors">' +
+      TOKEN_COLORS.map(function (col) {
+        return '<button type="button" class="pop-swatch' + (tok.color === col ? ' on' : '') + '" style="background:' + col + '" data-pop-col="' + col + '" title="Cor do anel"></button>';
+      }).join('') +
+      '</div>' +
+
+      '<div class="pop-row" style="justify-content:space-between;padding-top:4px;border-top:1px dashed rgba(208,170,112,.25)">' +
+      '<button type="button" class="bt sm" data-pop-act="toggle-hidden" title="Atalho: H">' + (tok.hidden ? '☀️ Revelar' : '👁️ Ocultar') + '</button>' +
+      (tok.kind === 'npc' ? '<button type="button" class="bt sm" data-pop-act="duplicate">📋 Duplicar</button>' : '') +
+      '<button type="button" class="bt sm danger" data-pop-act="remove">🗑️</button>' +
       '</div>';
 
-    var mapUrlInput = document.getElementById('lib-map-url');
-    if (mapUrlInput) {
-      mapUrlInput.oninput = function () {
-        V.draftMapImg = mapUrlInput.value.trim();
-        var prev = document.getElementById('lib-map-prev');
-        if (prev) prev.innerHTML = V.draftMapImg ? '<img src="' + esc(V.draftMapImg) + '" alt="">' : 'Pré-visualização do mapa';
-      };
-    }
-
-    var npcUrlInput = document.getElementById('lib-npc-url');
-    if (npcUrlInput) {
-      npcUrlInput.oninput = function () {
-        V.draftNpcImg = npcUrlInput.value.trim();
-        var prev = document.getElementById('lib-npc-prev');
-        if (prev) prev.innerHTML = V.draftNpcImg ? '<img src="' + esc(V.draftNpcImg) + '" alt="">' : '👹';
-      };
-    }
-
-    document.getElementById('vtt-map-form').onsubmit = function (e) {
-      e.preventDefault();
-      var name = document.getElementById('lib-map-name').value.trim();
-      var bg = V.draftMapImg || document.getElementById('lib-map-url').value.trim() || (editMap && editMap.bg) || '';
-      var grid = Number(document.getElementById('lib-map-grid').value) || 0;
-      var cellMeters = Number(document.getElementById('lib-map-meters').value) || 1.5;
-      var fogOn = document.getElementById('lib-map-fog').checked;
-      if (!name || !bg) {
-        toast('Informe o nome e a imagem do mapa.');
-        return;
-      }
-
-      var nextMaps = maps.slice();
-      if (editMap) {
-        nextMaps = nextMaps.map(function (item) {
-          return item.id === editMap.id ? { id: item.id, name: name, bg: bg, grid: grid, cellMeters: cellMeters, fogOn: fogOn } : item;
-        });
-      } else {
-        nextMaps.push({ id: 'map_' + Date.now().toString(36), name: name, bg: bg, grid: grid, cellMeters: cellMeters, fogOn: fogOn });
-      }
-
-      api('vtt/library', 'POST', { maps: nextMaps }).then(function (res) {
-        V.library.maps = res.library.maps;
-        V.editMapId = '';
-        V.draftMapImg = '';
-        toast('Mapa salvo na biblioteca!');
-        renderLibrary();
-      }).catch(function (err) { toast(err.message); });
-    };
-
-    document.getElementById('vtt-npc-form').onsubmit = function (e) {
-      e.preventDefault();
-      var name = document.getElementById('lib-npc-name').value.trim();
-      var avatar = V.draftNpcImg || document.getElementById('lib-npc-url').value.trim() || (editNpc && editNpc.avatar) || '';
-      var hp = Number(document.getElementById('lib-npc-hp').value) || 20;
-      var size = Number(document.getElementById('lib-npc-size').value) || 1;
-      var color = document.getElementById('lib-npc-color').value || '#9e1b1b';
-      if (!name) {
-        toast('Informe o nome do NPC.');
-        return;
-      }
-
-      var nextNpcs = npcs.slice();
-      if (editNpc) {
-        nextNpcs = nextNpcs.map(function (item) {
-          return item.id === editNpc.id ? { id: item.id, name: name, avatar: avatar, hp: hp, mhp: hp, size: size, color: color } : item;
-        });
-      } else {
-        nextNpcs.push({ id: 'npc_' + Date.now().toString(36), name: name, avatar: avatar, hp: hp, mhp: hp, size: size, color: color });
-      }
-
-      api('vtt/library', 'POST', { npcs: nextNpcs }).then(function (res) {
-        V.library.npcs = res.library.npcs;
-        V.editNpcId = '';
-        V.draftNpcImg = '';
-        toast('NPC salvo no bestiário!');
-        renderLibrary();
-      }).catch(function (err) { toast(err.message); });
-    };
+    positionPopover();
   }
 
-  /* ═══════════════════════════════════════════════════════════════
-     UPLOAD COMPRIMIDO DE MAPAS E AVATARES DE NPCS
-     ═══════════════════════════════════════════════════════════════ */
-  var pendingPickType = '';
-  if (filePick) {
-    filePick.addEventListener('change', function () {
-      var f = filePick.files && filePick.files[0];
-      filePick.value = '';
-      if (!f || !pendingPickType) return;
-      var r = new FileReader();
-      r.onload = function () {
-        var img = new Image();
-        img.onload = function () {
-          var maxDim = pendingPickType === 'map' ? 1280 : 256;
-          var ratio = Math.min(1, maxDim / Math.max(img.width, img.height));
-          var w = Math.max(1, Math.round(img.width * ratio));
-          var h = Math.max(1, Math.round(img.height * ratio));
-          var cv = document.createElement('canvas');
-          cv.width = w;
-          cv.height = h;
-          cv.getContext('2d').drawImage(img, 0, 0, w, h);
-          var compressed = cv.toDataURL('image/jpeg', 0.8);
-          if (pendingPickType === 'map') {
-            V.draftMapImg = compressed;
-            var prevM = document.getElementById('lib-map-prev');
-            if (prevM) prevM.innerHTML = '<img src="' + compressed + '" alt="">';
-          } else {
-            V.draftNpcImg = compressed;
-            var prevN = document.getElementById('lib-npc-prev');
-            if (prevN) prevN.innerHTML = '<img src="' + compressed + '" alt="">';
-          }
-          pendingPickType = '';
+  function positionPopover() {
+    if (!els.popover || els.popover.hidden || !els.viewport || window.innerWidth <= 760) return;
+    const map = getMap();
+    const tok = (map.tokens || []).find(function (t) { return t.id === selectedTokId; });
+    if (!tok) return;
+    const pos = pctToStagePx(tok.x, tok.y);
+    const sx = cam.x + pos.x * cam.scale;
+    const sy = cam.y + pos.y * cam.scale;
+    const rect = els.viewport.getBoundingClientRect();
+    const popW = 296;
+    const popH = els.popover.offsetHeight || 280;
+    const maxRight = rect.width - (drawerOpen ? 356 : 16) - popW;
+    const left = App.clamp(sx + 34, 68, Math.max(68, maxRight));
+    const top = App.clamp(sy - popH / 2, 64, Math.max(64, rect.height - popH - 18));
+    els.popover.style.left = Math.round(left) + 'px';
+    els.popover.style.top = Math.round(top) + 'px';
+  }
+
+  // ── Permissão de Arraste de Token ─────────────────────────────────────────
+  function canUserMoveToken(tok) {
+    if (!tok) return { ok: false };
+    if (App.isMaster()) return { ok: true, remaining: Infinity };
+    const me = App.getUser();
+    if (!me || tok.owner !== me.id) {
+      return { ok: false, reason: 'Você só pode mover seu próprio personagem.' };
+    }
+    const map = getMap();
+    const combat = getCombat();
+    if (combat.phase === 'idle') {
+      if (map.freeMove === false) {
+        return { ok: false, reason: 'O Mestre travou o movimento fora de combate.' };
+      }
+      return { ok: true, remaining: Infinity };
+    }
+    if (combat.phase === 'rolling') {
+      return { ok: false, reason: 'Aguarde todos rolarem a iniciativa.' };
+    }
+    const cur = window.PlayModule ? window.PlayModule.getCurrentTurnEntry() : null;
+    if (!cur || cur.tokenId !== tok.id) {
+      return { ok: false, reason: 'Aguarde o seu turno para se mover.' };
+    }
+    const rem = Math.max(0, cur.limit - cur.moved);
+    if (rem <= 0.1) {
+      return { ok: false, reason: 'Seu deslocamento neste turno acabou.' };
+    }
+    return { ok: true, remaining: rem };
+  }
+
+  // ── Eventos do Viewport (Pan, Zoom, Pinch, Arraste, Régua, Ping, Névoa) ───
+  function bindViewportEvents() {
+    const vp = els.viewport;
+    if (!vp) return;
+
+    vp.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+    // Zoom suave no cursor
+    vp.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      zoomAtPoint(factor, e.clientX, e.clientY);
+    }, { passive: false });
+
+    vp.addEventListener('pointerdown', function (e) {
+      if (!mounted) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      // Gesto de pinça (2 dedos no celular/tablet)
+      if (activePointers.size === 2) {
+        dragTok = null;
+        panState = null;
+        fogStroke = null;
+        fogRectState = null;
+        const pts = Array.from(activePointers.values());
+        pinchStart = {
+          dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+          midX: (pts[0].x + pts[1].x) / 2,
+          midY: (pts[0].y + pts[1].y) / 2,
+          camX: cam.x,
+          camY: cam.y,
+          scale: cam.scale
         };
-        img.src = r.result;
-      };
-      r.readAsDataURL(f);
+        return;
+      }
+
+      // Pan com botão direito, botão do meio, tecla Espaço ou ferramenta Pan
+      if (e.button === 1 || e.button === 2 || spaceDown || activeTool === 'pan') {
+        vp.setPointerCapture(e.pointerId);
+        panState = { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, cx: cam.x, cy: cam.y };
+        updateViewportCursor();
+        return;
+      }
+
+      if (e.button !== 0) return;
+
+      const stagePt = clientToStagePx(e.clientX, e.clientY);
+      const pctPt = stagePxToPct(stagePt.x, stagePt.y);
+
+      // Ferramenta Ping
+      if (activeTool === 'ping') {
+        sendPingAt(pctPt.x, pctPt.y);
+        return;
+      }
+
+      // Ferramenta Régua / Áreas
+      if (activeTool === 'ruler') {
+        vp.setPointerCapture(e.pointerId);
+        measureState = { pointerId: e.pointerId, sx: pctPt.x, sy: pctPt.y };
+        drawMeasureOverlay(pctPt.x, pctPt.y, pctPt.x, pctPt.y, rulerShape);
+        return;
+      }
+
+      // Ferramentas de Névoa (Mestre)
+      if (App.isMaster() && (activeTool === 'fog-reveal' || activeTool === 'fog-cover')) {
+        vp.setPointerCapture(e.pointerId);
+        App.Sync.lockMap(8000);
+        const map = getMap();
+        map.fog = map.fog || { on: true, ops: [] };
+        map.fog.on = true;
+        fogStroke = {
+          pointerId: e.pointerId,
+          stroke: {
+            shape: 'brush',
+            mode: activeTool === 'fog-reveal' ? 'reveal' : 'cover',
+            r: fogBrushPct,
+            pts: [[Number(pctPt.x.toFixed(2)), Number(pctPt.y.toFixed(2))]]
+          }
+        };
+        renderFogCanvas(fogStroke.stroke);
+        return;
+      }
+
+      if (App.isMaster() && (activeTool === 'fog-rect-reveal' || activeTool === 'fog-rect-cover')) {
+        vp.setPointerCapture(e.pointerId);
+        App.Sync.lockMap(8000);
+        fogRectState = {
+          pointerId: e.pointerId,
+          mode: activeTool === 'fog-rect-reveal' ? 'reveal' : 'cover',
+          sx: pctPt.x,
+          sy: pctPt.y,
+          cx: pctPt.x,
+          cy: pctPt.y
+        };
+        els.fogRect.hidden = false;
+        els.fogRect.classList.toggle('cover', fogRectState.mode === 'cover');
+        updateFogRectPreview();
+        return;
+      }
+
+      // Ferramenta Mover / Selecionar Token
+      const tokEl = e.target.closest('.vtt-tok');
+      if (tokEl) {
+        const map = getMap();
+        const tok = (map.tokens || []).find(function (t) { return t.id === tokEl.dataset.tokId; });
+        if (!tok) return;
+
+        vp.setPointerCapture(e.pointerId);
+        const perm = canUserMoveToken(tok);
+        dragTok = {
+          pointerId: e.pointerId,
+          tok: tok,
+          el: tokEl,
+          canMove: perm.ok,
+          denyReason: perm.reason || '',
+          remaining: perm.remaining,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origX: tok.x,
+          origY: tok.y,
+          curX: tok.x,
+          curY: tok.y,
+          moved: false
+        };
+        return;
+      }
+
+      // Clique no fundo vazio: desmarca token e permite arrastar o mapa
+      if (selectedTokId) {
+        selectedTokId = '';
+        renderTokensLayer();
+        renderPopover();
+        if (drawerTab === 'scene') renderDrawerBody();
+      }
+      vp.setPointerCapture(e.pointerId);
+      panState = { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, cx: cam.x, cy: cam.y };
+      updateViewportCursor();
     });
+
+    vp.addEventListener('pointermove', function (e) {
+      if (!mounted) return;
+      if (activePointers.has(e.pointerId)) {
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      // Pinch zoom/pan
+      if (pinchStart && activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
+        const rect = vp.getBoundingClientRect();
+        const wx = (pinchStart.midX - rect.left - pinchStart.camX) / pinchStart.scale;
+        const wy = (pinchStart.midY - rect.top - pinchStart.camY) / pinchStart.scale;
+        const nextScale = App.clamp(pinchStart.scale * (dist / Math.max(10, pinchStart.dist)), 0.2, 4);
+        cam.scale = nextScale;
+        cam.x = (midX - rect.left) - wx * nextScale;
+        cam.y = (midY - rect.top) - wy * nextScale;
+        applyCamera();
+        return;
+      }
+
+      if (panState && panState.pointerId === e.pointerId) {
+        cam.x = panState.cx + (e.clientX - panState.sx);
+        cam.y = panState.cy + (e.clientY - panState.sy);
+        applyCamera();
+        return;
+      }
+
+      const stagePt = clientToStagePx(e.clientX, e.clientY);
+      const pctPt = stagePxToPct(stagePt.x, stagePt.y);
+
+      if (measureState && measureState.pointerId === e.pointerId) {
+        drawMeasureOverlay(measureState.sx, measureState.sy, pctPt.x, pctPt.y, rulerShape);
+        return;
+      }
+
+      if (fogStroke && fogStroke.pointerId === e.pointerId) {
+        const pts = fogStroke.stroke.pts;
+        const last = pts[pts.length - 1];
+        if (Math.hypot(pctPt.x - last[0], pctPt.y - last[1]) >= 0.7) {
+          pts.push([Number(pctPt.x.toFixed(2)), Number(pctPt.y.toFixed(2))]);
+          renderFogCanvas(fogStroke.stroke);
+        }
+        return;
+      }
+
+      if (fogRectState && fogRectState.pointerId === e.pointerId) {
+        fogRectState.cx = pctPt.x;
+        fogRectState.cy = pctPt.y;
+        updateFogRectPreview();
+        return;
+      }
+
+      if (dragTok && dragTok.pointerId === e.pointerId) {
+        const moveDist = Math.hypot(e.clientX - dragTok.startClientX, e.clientY - dragTok.startClientY);
+        if (!dragTok.moved && moveDist < 5) return;
+
+        if (!dragTok.canMove) {
+          if (!dragTok.warned) {
+            dragTok.warned = true;
+            if (dragTok.denyReason) App.toast(dragTok.denyReason, 'err');
+          }
+          return;
+        }
+
+        if (!dragTok.moved) {
+          dragTok.moved = true;
+          App.Sync.lockMap(8000);
+          dragTok.el.classList.add('dragging');
+          if (els.popover) els.popover.hidden = true;
+        }
+
+        const map = getMap();
+        const target = e.altKey
+          ? { x: App.clamp(pctPt.x, 1, 99), y: App.clamp(pctPt.y, 1, 99) }
+          : snapPctToGrid(pctPt.x, pctPt.y, dragTok.tok.size, map);
+
+        dragTok.curX = target.x;
+        dragTok.curY = target.y;
+        dragTok.el.style.left = target.x + '%';
+        dragTok.el.style.top = target.y + '%';
+
+        const meters = distMetersBetweenPct(dragTok.origX, dragTok.origY, target.x, target.y, map);
+        let extra = '';
+        if (Number.isFinite(dragTok.remaining)) {
+          const left = Math.round((dragTok.remaining - meters) * 10) / 10;
+          extra = left >= 0 ? 'resta ' + left + 'm' : 'EXCEDE LIMITE!';
+        }
+        drawMeasureOverlay(dragTok.origX, dragTok.origY, target.x, target.y, 'line', extra);
+      }
+    });
+
+    const endPointer = async function (e) {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) pinchStart = null;
+
+      if (panState && panState.pointerId === e.pointerId) {
+        panState = null;
+        updateViewportCursor();
+        return;
+      }
+
+      if (measureState && measureState.pointerId === e.pointerId) {
+        measureState = null;
+        clearMeasureOverlay();
+        return;
+      }
+
+      if (fogStroke && fogStroke.pointerId === e.pointerId) {
+        const stroke = fogStroke.stroke;
+        fogStroke = null;
+        const map = getMap();
+        map.fog = map.fog || { on: true, ops: [] };
+        map.fog.on = true;
+        map.fog.ops.push(stroke);
+        renderFogCanvas();
+        renderSubbar();
+        try {
+          await App.api('vtt/fog', 'POST', { stroke: stroke });
+          App.Sync.unlockMap();
+          App.Sync.forceRefresh(false);
+        } catch (err) {
+          App.Sync.unlockMap();
+          App.toast(err.message || 'Erro ao salvar névoa.', 'err');
+        }
+        return;
+      }
+
+      if (fogRectState && fogRectState.pointerId === e.pointerId) {
+        const st = fogRectState;
+        fogRectState = null;
+        els.fogRect.hidden = true;
+        const x = Math.min(st.sx, st.cx);
+        const y = Math.min(st.sy, st.cy);
+        const w = Math.abs(st.cx - st.sx);
+        const h = Math.abs(st.cy - st.sy);
+        if (w >= 0.6 && h >= 0.6) {
+          const stroke = {
+            shape: 'rect',
+            mode: st.mode,
+            x: Number(x.toFixed(2)),
+            y: Number(y.toFixed(2)),
+            w: Number(w.toFixed(2)),
+            h: Number(h.toFixed(2))
+          };
+          const map = getMap();
+          map.fog = map.fog || { on: true, ops: [] };
+          map.fog.on = true;
+          map.fog.ops.push(stroke);
+          renderFogCanvas();
+          renderSubbar();
+          try {
+            await App.api('vtt/fog', 'POST', { stroke: stroke });
+            App.Sync.unlockMap();
+            App.Sync.forceRefresh(false);
+          } catch (err) {
+            App.Sync.unlockMap();
+            App.toast(err.message || 'Erro ao salvar névoa.', 'err');
+          }
+        } else {
+          App.Sync.unlockMap();
+        }
+        return;
+      }
+
+      if (dragTok && dragTok.pointerId === e.pointerId) {
+        const d = dragTok;
+        dragTok = null;
+        clearMeasureOverlay();
+        d.el.classList.remove('dragging');
+
+        if (!d.moved) {
+          // Clique simples: abre popover do token
+          selectedTokId = selectedTokId === d.tok.id ? '' : d.tok.id;
+          renderTokensLayer();
+          renderPopover();
+          if (drawerTab === 'scene') renderDrawerBody();
+          return;
+        }
+
+        const map = getMap();
+        const meters = distMetersBetweenPct(d.origX, d.origY, d.curX, d.curY, map);
+        if (Number.isFinite(d.remaining) && meters > d.remaining + 0.25) {
+          d.el.style.left = d.origX + '%';
+          d.el.style.top = d.origY + '%';
+          App.Sync.unlockMap();
+          App.toast('Distância excede o movimento restante do seu turno.', 'err');
+          return;
+        }
+
+        d.tok.x = Number(d.curX.toFixed(2));
+        d.tok.y = Number(d.curY.toFixed(2));
+        try {
+          await App.api('vtt/move', 'POST', {
+            id: d.tok.id,
+            x: d.tok.x,
+            y: d.tok.y,
+            aspect: stageSize.h / stageSize.w
+          });
+          App.Sync.unlockMap();
+          App.Sync.forceRefresh(false);
+        } catch (err) {
+          d.tok.x = d.origX;
+          d.tok.y = d.origY;
+          d.el.style.left = d.origX + '%';
+          d.el.style.top = d.origY + '%';
+          App.Sync.unlockMap();
+          App.toast(err.message || 'Movimento bloqueado pelo servidor.', 'err');
+        }
+      }
+    };
+
+    vp.addEventListener('pointerup', endPointer);
+    vp.addEventListener('pointercancel', endPointer);
   }
 
-  /* ═══════════════════════════════════════════════════════════════
-     EVENTOS GLOBAIS DE NAVEGAÇÃO E AÇÕES DO VTT
-     ═══════════════════════════════════════════════════════════════ */
-  document.addEventListener('click', function (e) {
-    // Se clicou em abas da ficha/admin/logout, sai do modo VTT
-    var sheetNav = e.target.closest('[data-act="nav-sheet"], [data-act="nav-admin"], [data-act="nav-logout"]');
-    if (sheetNav) {
-      mode = null;
-      stopPolling();
-      ensureNavButtons();
-      return;
-    }
+  function updateFogRectPreview() {
+    if (!fogRectState || !els.fogRect) return;
+    const x = Math.min(fogRectState.sx, fogRectState.cx);
+    const y = Math.min(fogRectState.sy, fogRectState.cy);
+    const w = Math.abs(fogRectState.cx - fogRectState.sx);
+    const h = Math.abs(fogRectState.cy - fogRectState.sy);
+    els.fogRect.style.left = x + '%';
+    els.fogRect.style.top = y + '%';
+    els.fogRect.style.width = w + '%';
+    els.fogRect.style.height = h + '%';
+  }
 
-    var navBtn = e.target.closest('[data-vtt-nav]');
-    if (navBtn) {
-      mode = navBtn.dataset.vttNav;
-      nv.querySelectorAll('.bt').forEach(function (b) { b.classList.remove('on'); });
-      ensureNavButtons();
-      if (mode === 'table') {
-        renderTable();
-        fetchVttState(false);
-        startPolling();
-      } else {
-        stopPolling();
-        renderLibrary();
-        fetchVttState(false);
+  // ── Ações da Mesa na API ──────────────────────────────────────────────────
+  async function sendTableOp(payload) {
+    try {
+      const res = await App.api('vtt/table', 'POST', payload);
+      if (res.map) {
+        App.Sync.state.map = res.map;
+        renderAllVttParts();
       }
+      App.Sync.forceRefresh(false);
+    } catch (err) {
+      App.toast(err.message || 'Erro ao atualizar a mesa.', 'err');
+    }
+  }
+
+  async function sendFogOp(op) {
+    try {
+      await App.api('vtt/fog', 'POST', { op: op });
+      await App.Sync.forceRefresh(false);
+    } catch (err) {
+      App.toast(err.message || 'Erro ao alterar névoa.', 'err');
+    }
+  }
+
+  // ── Biblioteca de Mapas, NPCs & Encontros (Mestre) ────────────────────────
+  function blankMap() {
+    return {
+      id: 'map_' + Date.now().toString(36),
+      name: '',
+      bg: '',
+      grid: 24,
+      gridColor: '#ffffff',
+      gridOpacity: 0.16,
+      gridOffsetX: 0,
+      gridOffsetY: 0,
+      cellMeters: 1.5,
+      fogOn: false
+    };
+  }
+
+  function blankNpc() {
+    return {
+      id: 'npc_' + Date.now().toString(36),
+      name: '',
+      avatar: '',
+      hp: 15,
+      ac: 12,
+      speed: 9,
+      initBonus: 0,
+      size: 1,
+      color: '#9e1b1b',
+      note: ''
+    };
+  }
+
+  function blankEncounter() {
+    return {
+      id: 'enc_' + Date.now().toString(36),
+      name: '',
+      mapId: '',
+      items: [] // [{ npcId, qty }]
+    };
+  }
+
+  async function saveLibraryPatch(patch, successMsg) {
+    try {
+      const res = await App.api('vtt/library', 'POST', patch);
+      if (res.library) App.Sync.state.library = res.library;
+      if (successMsg) App.toast(successMsg, 'ok');
+      renderLibraryView();
+    } catch (err) {
+      App.toast(err.message || 'Erro ao salvar biblioteca.', 'err');
+    }
+  }
+
+  function renderLibraryView() {
+    if (!App.isMaster()) {
+      App.setView('table');
       return;
     }
+    const app = $('app');
+    app.className = 'wrap single';
+    const lib = getLibrary();
+    const q = libSearch.trim().toLowerCase();
 
-    var pickBtn = e.target.closest('[data-vtt-pick]');
-    if (pickBtn && filePick) {
-      pendingPickType = pickBtn.dataset.vttPick;
-      filePick.click();
-      return;
+    let bodyHtml = '';
+
+    if (libTab === 'maps') {
+      const filtered = lib.maps.filter(function (m) {
+        return !q || (m.name || '').toLowerCase().includes(q);
+      });
+      const formHtml = draftMap
+        ? '<section class="pn paper-pn">' +
+          '<h2>' + (editMapId ? '✏️ Editar Mapa' : '🗺️ Novo Mapa') + '</h2>' +
+          '<div class="vtt-form-grid">' +
+          '<div class="vtt-form-full"><label class="lab">Nome da Cena</label><input id="lib-map-name" value="' + App.esc(draftMap.name) + '" placeholder="Ex: Taverna do Corvo"></div>' +
+          '<div class="vtt-form-full" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+          '<button type="button" class="bt sm gold" data-lib-act="pick-map-img">🖼️ ' + (draftMap.bg ? 'Trocar Imagem' : 'Enviar Imagem do Mapa') + '</button>' +
+          (draftMap.bg ? '<span class="mu" style="font-size:.82rem">Imagem anexada ✓</span>' : '<span class="mu" style="font-size:.82rem">Opcional — pode usar grade vazia</span>') +
+          '</div>' +
+          '<div><label class="lab">Colunas da Grade</label><input type="number" min="0" max="120" id="lib-map-grid" value="' + (draftMap.grid ?? 24) + '"></div>' +
+          '<div><label class="lab">Metros por Quadrado</label><input type="number" step="0.5" min="0.5" max="50" id="lib-map-meters" value="' + (draftMap.cellMeters ?? 1.5) + '"></div>' +
+          '<label class="vtt-check vtt-form-full"><input type="checkbox" id="lib-map-fog"' + (draftMap.fogOn ? ' checked' : '') + '> Iniciar cena coberta por Névoa de Guerra</label>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">' +
+          '<button type="button" class="bt sm" data-lib-act="cancel-draft">Cancelar</button>' +
+          '<button type="button" class="bt sm gold" data-lib-act="save-map">Salvar Mapa</button>' +
+          '</div>' +
+          '</section>'
+        : '';
+
+      const cardsHtml = filtered.length
+        ? '<div class="lib-grid">' +
+          filtered.map(function (m) {
+            return (
+              '<article class="lib-card">' +
+              '<div class="lib-thumb">' + (m.bg ? '<img src="' + App.esc(m.bg) + '" alt="">' : '<span>Grade Livre</span>') + '</div>' +
+              '<h3 class="lib-card-title">' + App.esc(m.name || 'Sem Nome') + '</h3>' +
+              '<div class="lib-card-meta">Grade ' + (m.grid || 0) + ' col · ' + (m.cellMeters || 1.5) + 'm/qd' + (m.fogOn ? ' · 🌫️ Névoa' : '') + '</div>' +
+              '<div class="lib-card-acts">' +
+              '<button type="button" class="bt sm gold" data-lib-activate="' + App.esc(m.id) + '">▶ Projetar na Mesa</button>' +
+              '<button type="button" class="bt sm" data-lib-edit-map="' + App.esc(m.id) + '">Editar</button>' +
+              '<button type="button" class="bt sm danger" data-lib-del-map="' + App.esc(m.id) + '">×</button>' +
+              '</div>' +
+              '</article>'
+            );
+          }).join('') +
+          '</div>'
+        : '<p class="mu">Nenhum mapa encontrado. Clique em "+ Novo Mapa" para criar sua primeira cena.</p>';
+
+      bodyHtml = formHtml + cardsHtml;
     }
 
-    var toolBtn = e.target.closest('[data-vtt-tool]');
-    if (toolBtn) {
-      V.tool = toolBtn.dataset.vttTool;
-      renderTable();
-      return;
+    if (libTab === 'npcs') {
+      const filtered = lib.npcs.filter(function (n) {
+        return !q || (n.name || '').toLowerCase().includes(q) || (n.note || '').toLowerCase().includes(q);
+      });
+      const formHtml = draftNpc
+        ? '<section class="pn paper-pn">' +
+          '<h2>' + (editNpcId ? '✏️ Editar NPC' : '👹 Novo NPC / Inimigo') + '</h2>' +
+          '<div class="vtt-form-grid">' +
+          '<div class="vtt-form-full"><label class="lab">Nome</label><input id="lib-npc-name" value="' + App.esc(draftNpc.name) + '" placeholder="Ex: Goblin Arqueiro"></div>' +
+          '<div><label class="lab">Vida (PV)</label><input type="number" min="1" id="lib-npc-hp" value="' + (draftNpc.hp ?? 15) + '"></div>' +
+          '<div><label class="lab">Defesa (CA)</label><input type="number" id="lib-npc-ac" value="' + (draftNpc.ac ?? 12) + '"></div>' +
+          '<div><label class="lab">Movimento (m)</label><input type="number" step="0.5" min="1" id="lib-npc-speed" value="' + (draftNpc.speed ?? 9) + '"></div>' +
+          '<div><label class="lab">Bônus de Iniciativa</label><input type="number" id="lib-npc-init" value="' + (draftNpc.initBonus ?? 0) + '"></div>' +
+          '<div><label class="lab">Tamanho (quadrados)</label><select id="lib-npc-size">' +
+          [1, 2, 3, 4].map(function (sz) { return '<option value="' + sz + '"' + ((Number(draftNpc.size) || 1) === sz ? ' selected' : '') + '>' + sz + '×' + sz + '</option>'; }).join('') +
+          '</select></div>' +
+          '<div><label class="lab">Cor do Token</label><input type="color" id="lib-npc-color" value="' + App.esc(draftNpc.color || '#9e1b1b') + '" style="height:34px;padding:2px"></div>' +
+          '<div class="vtt-form-full"><label class="lab">Notas Rápidas (Mestre)</label><input id="lib-npc-note" value="' + App.esc(draftNpc.note || '') + '" placeholder="Ex: Arco +4 (1d6+2), vulnerável a fogo"></div>' +
+          '<div class="vtt-form-full" style="display:flex;gap:10px;align-items:center">' +
+          '<button type="button" class="bt sm gold" data-lib-act="pick-npc-img">🖼️ ' + (draftNpc.avatar ? 'Trocar Retrato' : 'Enviar Retrato') + '</button>' +
+          (draftNpc.avatar ? '<span class="mu" style="font-size:.82rem">Retrato anexado ✓</span>' : '') +
+          '</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">' +
+          '<button type="button" class="bt sm" data-lib-act="cancel-draft">Cancelar</button>' +
+          '<button type="button" class="bt sm gold" data-lib-act="save-npc">Salvar NPC</button>' +
+          '</div>' +
+          '</section>'
+        : '';
+
+      const cardsHtml = filtered.length
+        ? '<div class="lib-grid">' +
+          filtered.map(function (n) {
+            return (
+              '<article class="lib-card">' +
+              '<div style="display:flex;gap:10px;align-items:center">' +
+              '<div class="tok-mini-av" style="width:48px;height:48px;--tok-col:' + App.esc(n.color || '#9e1b1b') + '">' +
+              (n.avatar ? '<img src="' + App.esc(n.avatar) + '" alt="">' : App.esc((n.name || '?').slice(0, 2).toUpperCase())) +
+              '</div>' +
+              '<div style="min-width:0;flex:1">' +
+              '<h3 class="lib-card-title">' + App.esc(n.name) + '</h3>' +
+              '<div class="lib-card-meta">PV ' + (n.hp ?? 15) + ' · CA ' + (n.ac ?? 12) + ' · Mov ' + (n.speed ?? 9) + 'm · Init ' + App.formatSigned(n.initBonus || 0) + '</div>' +
+              '</div>' +
+              '</div>' +
+              (n.note ? '<div style="font-size:.84rem;color:var(--mu)">' + App.esc(n.note) + '</div>' : '') +
+              '<div class="lib-card-acts">' +
+              '<button type="button" class="bt sm gold" data-lib-spawn="' + App.esc(n.id) + '">+ Invocar</button>' +
+              '<button type="button" class="bt sm" data-lib-edit-npc="' + App.esc(n.id) + '">Editar</button>' +
+              '<button type="button" class="bt sm" data-lib-dup-npc="' + App.esc(n.id) + '" title="Duplicar ficha de NPC">Duplicar</button>' +
+              '<button type="button" class="bt sm danger" data-lib-del-npc="' + App.esc(n.id) + '">×</button>' +
+              '</div>' +
+              '</article>'
+            );
+          }).join('') +
+          '</div>'
+        : '<p class="mu">Nenhum NPC cadastrado. Crie inimigos e aliados para invocá-los na mesa com 1 clique.</p>';
+
+      bodyHtml = formHtml + cardsHtml;
     }
 
-    var actBtn = e.target.closest('[data-vtt-act]');
-    if (!actBtn) return;
-    var act = actBtn.dataset.vttAct;
-    var id = actBtn.dataset.id;
+    if (libTab === 'encounters') {
+      const filtered = lib.encounters.filter(function (en) {
+        return !q || (en.name || '').toLowerCase().includes(q);
+      });
 
-    if (act === 'cycle-brush') {
-      V.brush = V.brush <= 3 ? 6 : V.brush <= 6 ? 12 : 3;
-      renderTable();
-    } else if (act === 'zoom-in') {
-      V.zoom = Math.min(2, +(V.zoom + 0.15).toFixed(2));
-      renderTable();
-    } else if (act === 'zoom-out') {
-      V.zoom = Math.max(0.5, +(V.zoom - 0.15).toFixed(2));
-      renderTable();
-    } else if (act === 'fog-cover-all') {
-      api('vtt/fog', 'POST', { op: 'cover_all' }).then(function () { fetchVttState(false); });
-    } else if (act === 'fog-reveal-all') {
-      api('vtt/fog', 'POST', { op: 'reveal_all' }).then(function () { fetchVttState(false); });
-    } else if (act === 'toggle-player') {
-      var op = actBtn.dataset.on === '1' ? 'remove_player' : 'put_player';
-      api('vtt/table', 'POST', { op: op, playerId: id }).then(function () { fetchVttState(false); });
-    } else if (act === 'spawn-npc') {
-      var npc = (V.library.npcs || []).find(function (x) { return x.id === id; });
-      if (!npc) return;
-      api('vtt/table', 'POST', { op: 'spawn_npc', npc: npc }).then(function () {
-        toast(npc.name + ' invocado na mesa!');
-        if (mode === 'table') fetchVttState(false);
-      });
-    } else if (act === 'tok-hp') {
-      var tok = (V.map.tokens || []).find(function (t) { return t.id === id; });
-      if (!tok) return;
-      var delta = Number(actBtn.dataset.d) || 0;
-      var nextHp = Math.max(0, (Number(tok.hp) || 0) + delta);
-      api('vtt/table', 'POST', { op: 'update_token', id: id, hp: nextHp }).then(function () { fetchVttState(false); });
-    } else if (act === 'remove-tok') {
-      api('vtt/table', 'POST', { op: 'remove_token', id: id }).then(function () { fetchVttState(false); });
-    } else if (act === 'clear-npcs') {
-      api('vtt/table', 'POST', { op: 'clear_npcs' }).then(function () { fetchVttState(false); });
-    } else if (act === 'activate-map') {
-      var mp = (V.library.maps || []).find(function (x) { return x.id === id; });
-      if (!mp) return;
-      api('vtt/table', 'POST', { op: 'activate_map', map: mp, keepTokens: true }).then(function () {
-        mode = 'table';
-        ensureNavButtons();
-        renderTable();
-        fetchVttState(false);
-        startPolling();
-        toast('Mapa "' + mp.name + '" ativado na mesa!');
-      });
-    } else if (act === 'edit-map') {
-      V.editMapId = id;
-      V.draftMapImg = '';
-      renderLibrary();
-    } else if (act === 'cancel-edit-map') {
-      V.editMapId = '';
-      V.draftMapImg = '';
-      renderLibrary();
-    } else if (act === 'del-map') {
-      if (!confirm('Excluir este mapa da biblioteca?')) return;
-      var nextM = (V.library.maps || []).filter(function (x) { return x.id !== id; });
-      api('vtt/library', 'POST', { maps: nextM }).then(function (res) {
-        V.library.maps = res.library.maps;
-        renderLibrary();
-      });
-    } else if (act === 'edit-npc') {
-      V.editNpcId = id;
-      V.draftNpcImg = '';
-      renderLibrary();
-    } else if (act === 'cancel-edit-npc') {
-      V.editNpcId = '';
-      V.draftNpcImg = '';
-      renderLibrary();
-    } else if (act === 'del-npc') {
-      if (!confirm('Excluir este NPC do bestiário?')) return;
-      var nextN = (V.library.npcs || []).filter(function (x) { return x.id !== id; });
-      api('vtt/library', 'POST', { npcs: nextN }).then(function (res) {
-        V.library.npcs = res.library.npcs;
-        renderLibrary();
+      const formHtml = draftEnc
+        ? '<section class="pn paper-pn">' +
+          '<h2>' + (editEncId ? '✏️ Editar Encontro' : '⚔️ Novo Encontro') + '</h2>' +
+          '<div class="vtt-form-grid">' +
+          '<div><label class="lab">Nome do Encontro</label><input id="lib-enc-name" value="' + App.esc(draftEnc.name) + '" placeholder="Ex: Emboscada na Ponte"></div>' +
+          '<div><label class="lab">Mapa Vinculado (Opcional)</label><select id="lib-enc-map">' +
+          '<option value="">— Manter mapa atual —</option>' +
+          lib.maps.map(function (m) {
+            return '<option value="' + App.esc(m.id) + '"' + (draftEnc.mapId === m.id ? ' selected' : '') + '>' + App.esc(m.name) + '</option>';
+          }).join('') +
+          '</select></div>' +
+          '</div>' +
+          '<div style="margin-top:12px">' +
+          '<label class="lab">Inimigos neste Encontro</label>' +
+          (lib.npcs.length
+            ? '<div style="display:flex;gap:6px;margin-bottom:8px"><select id="lib-enc-npc-pick">' +
+              lib.npcs.map(function (n) { return '<option value="' + App.esc(n.id) + '">' + App.esc(n.name) + ' (PV ' + n.hp + ')</option>'; }).join('') +
+              '</select><input type="number" id="lib-enc-npc-qty" min="1" max="12" value="1" style="width:4.2rem"><button type="button" class="bt sm gold" data-lib-act="enc-add-npc">+ Adicionar</button></div>'
+            : '<p class="mu">Cadastre NPCs primeiro na aba Bestiário.</p>') +
+          (draftEnc.items.length
+            ? draftEnc.items.map(function (it, idx) {
+                const npc = lib.npcs.find(function (n) { return n.id === it.npcId; });
+                return '<div class="adm-row" style="padding:6px 4px"><span><strong>' + it.qty + '×</strong> ' + App.esc(npc ? npc.name : 'NPC removido') + '</span><button type="button" class="bt sm x" data-enc-rem-idx="' + idx + '">×</button></div>';
+              }).join('')
+            : '<p class="mu" style="margin:4px 0">Nenhum inimigo adicionado ainda.</p>') +
+          '</div>' +
+          '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">' +
+          '<button type="button" class="bt sm" data-lib-act="cancel-draft">Cancelar</button>' +
+          '<button type="button" class="bt sm gold" data-lib-act="save-enc">Salvar Encontro</button>' +
+          '</div>' +
+          '</section>'
+        : '';
+
+      const cardsHtml = filtered.length
+        ? '<div class="lib-grid">' +
+          filtered.map(function (enc) {
+            const linkedMap = lib.maps.find(function (m) { return m.id === enc.mapId; });
+            const summary = (enc.items || []).map(function (it) {
+              const npc = lib.npcs.find(function (n) { return n.id === it.npcId; });
+              return it.qty + '× ' + (npc ? npc.name : '?');
+            }).join(', ');
+            return (
+              '<article class="lib-card">' +
+              '<h3 class="lib-card-title">' + App.esc(enc.name) + '</h3>' +
+              '<div class="lib-card-meta">' + (linkedMap ? '🗺️ ' + App.esc(linkedMap.name) : 'Qualquer mapa') + '</div>' +
+              '<div style="font-size:.86rem;color:var(--mu)">' + App.esc(summary || 'Sem NPCs') + '</div>' +
+              '<div class="lib-card-acts">' +
+              '<button type="button" class="bt sm gold" data-launch-enc="' + App.esc(enc.id) + '">⚔️ Lançar na Mesa</button>' +
+              '<button type="button" class="bt sm" data-launch-enc-hidden="' + App.esc(enc.id) + '" title="Lançar todos ocultos">👁️ Oculto</button>' +
+              '<button type="button" class="bt sm" data-lib-edit-enc="' + App.esc(enc.id) + '">Editar</button>' +
+              '<button type="button" class="bt sm danger" data-lib-del-enc="' + App.esc(enc.id) + '">×</button>' +
+              '</div>' +
+              '</article>'
+            );
+          }).join('') +
+          '</div>'
+        : '<p class="mu">Monte grupos prontos de inimigos (ex: "Emboscada na Estrada") para lançar na mesa com 1 clique.</p>';
+
+      bodyHtml = formHtml + cardsHtml;
+    }
+
+    app.innerHTML =
+      '<div class="lib-shell">' +
+      '<section class="pn">' +
+      '<div class="lib-head">' +
+      '<div class="drawer-tabs">' +
+      '<button type="button" class="bt ' + (libTab === 'maps' ? 'on' : '') + '" data-lib-tab="maps">🗺️ Mapas (' + lib.maps.length + ')</button>' +
+      '<button type="button" class="bt ' + (libTab === 'npcs' ? 'on' : '') + '" data-lib-tab="npcs">👹 Bestiário (' + lib.npcs.length + ')</button>' +
+      '<button type="button" class="bt ' + (libTab === 'encounters' ? 'on' : '') + '" data-lib-tab="encounters">⚔️ Encontros (' + lib.encounters.length + ')</button>' +
+      '</div>' +
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+      '<input class="lib-search" id="lib-search-inp" value="' + App.esc(libSearch) + '" placeholder="🔍 Buscar por nome...">' +
+      '<button type="button" class="bt gold sm" data-lib-act="new-entry">+ Novo</button>' +
+      '</div>' +
+      '</div>' +
+      '</section>' +
+      bodyHtml +
+      '</div>';
+  }
+
+  async function launchEncounterById(encId, spawnHidden) {
+    const lib = getLibrary();
+    const enc = lib.encounters.find(function (e) { return e.id === encId; });
+    if (!enc) return;
+
+    if (enc.mapId) {
+      const m = lib.maps.find(function (x) { return x.id === enc.mapId; });
+      if (m) {
+        await App.api('vtt/table', 'POST', { op: 'activate_map', map: m, keepTokens: false, keepFog: false });
+      }
+    }
+
+    const pack = (enc.items || []).map(function (it) {
+      const npc = lib.npcs.find(function (n) { return n.id === it.npcId; });
+      return npc ? { npc: npc, qty: it.qty } : null;
+    }).filter(Boolean);
+
+    if (pack.length) {
+      await App.api('vtt/table', 'POST', { op: 'load_encounter', npcs: pack, hidden: Boolean(spawnHidden) });
+    }
+    App.toast('Encontro "' + enc.name + '" lançado na mesa!', 'ok');
+    await App.Sync.forceRefresh(false);
+    if (App.getView() !== 'table') App.setView('table');
+  }
+
+  // ── Delegação Global de Eventos (VTT + Biblioteca) ────────────────────────
+  document.addEventListener('input', function (e) {
+    const t = e.target;
+    if (t.id === 'fog-size-range') {
+      fogBrushPct = Number(t.value) || 5;
+    } else if (t.id === 'lib-search-inp') {
+      libSearch = t.value;
+      renderLibraryView();
+      const restored = $('lib-search-inp');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(libSearch.length, libSearch.length);
+      }
+    } else if (t.id === 'cfg-gop' && els.grid) {
+      const map = getMap();
+      map.gridOpacity = Number(t.value);
+      renderGridStyle();
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    const t = e.target;
+    if ((t.id === 'pop-hp-val' || t.id === 'pop-mhp-val') && selectedTokId && App.isMaster()) {
+      const hpEl = $('pop-hp-val');
+      const mhpEl = $('pop-mhp-val');
+      sendTableOp({
+        op: 'update_token',
+        id: selectedTokId,
+        hp: hpEl ? Number(hpEl.value) : undefined,
+        mhp: mhpEl ? Number(mhpEl.value) : undefined
       });
     }
   });
-  document.addEventListener('play:update', function () {
-    if (mode === 'table' && !V.dragging && document.getElementById('vtt-stage')) updateStageOnly();
+
+  document.addEventListener('click', async function (e) {
+    // ── Controles do VTT ──
+    const toolBtn = e.target.closest('[data-tool]');
+    if (toolBtn) {
+      activeTool = toolBtn.dataset.tool;
+      renderDock();
+      renderSubbar();
+      updateViewportCursor();
+      return;
+    }
+
+    const rShapeBtn = e.target.closest('[data-ruler-shape]');
+    if (rShapeBtn) {
+      rulerShape = rShapeBtn.dataset.rulerShape;
+      renderSubbar();
+      return;
+    }
+
+    const fogBtn = e.target.closest('[data-fog-op]');
+    if (fogBtn) {
+      const op = fogBtn.dataset.fogOp;
+      if (op === 'cover_all' || op === 'reveal_all') {
+        const ok = await App.confirm({
+          title: op === 'cover_all' ? 'Cobrir Todo o Mapa' : 'Revelar Todo o Mapa',
+          message: op === 'cover_all'
+            ? 'Isso cobrirá toda a cena com Névoa de Guerra novamente.'
+            : 'Isso removerá toda a Névoa de Guerra visível aos jogadores.',
+          confirmText: 'Confirmar'
+        });
+        if (!ok) return;
+      }
+      sendFogOp(op);
+      return;
+    }
+
+    const dTab = e.target.closest('[data-drawer-tab]');
+    if (dTab) {
+      drawerTab = dTab.dataset.drawerTab;
+      renderDrawerChrome();
+      renderDrawerBody();
+      return;
+    }
+
+    const selTokRow = e.target.closest('[data-select-tok]');
+    if (selTokRow && !e.target.closest('button')) {
+      focusTokenById(selTokRow.dataset.selectTok);
+      renderDrawerBody();
+      return;
+    }
+
+    const qhp = e.target.closest('[data-quick-hp]');
+    if (qhp) {
+      const parts = qhp.dataset.quickHp.split(':');
+      sendTableOp({ op: 'update_token', id: parts[0], hpDelta: Number(parts[1]) || 0 });
+      return;
+    }
+
+    const togPl = e.target.closest('[data-toggle-player]');
+    if (togPl) {
+      const parts = togPl.dataset.togglePlayer.split(':');
+      sendTableOp({ op: parts[1] === 'remove' ? 'remove_player' : 'put_player', playerId: parts[0] });
+      return;
+    }
+
+    const spNpc = e.target.closest('[data-spawn-npc]');
+    if (spNpc) {
+      const npc = getLibrary().npcs.find(function (n) { return n.id === spNpc.dataset.spawnNpc; });
+      if (npc) sendTableOp({ op: 'spawn_npc', npc: npc, hidden: false });
+      return;
+    }
+
+    const spNpcHid = e.target.closest('[data-spawn-npc-hidden]');
+    if (spNpcHid) {
+      const npc = getLibrary().npcs.find(function (n) { return n.id === spNpcHid.dataset.spawnNpcHidden; });
+      if (npc) sendTableOp({ op: 'spawn_npc', npc: npc, hidden: true });
+      return;
+    }
+
+    const launchEnc = e.target.closest('[data-launch-enc]');
+    if (launchEnc) {
+      launchEncounterById(launchEnc.dataset.launchEnc, false);
+      return;
+    }
+
+    const launchEncHid = e.target.closest('[data-launch-enc-hidden]');
+    if (launchEncHid) {
+      launchEncounterById(launchEncHid.dataset.launchEncHidden, true);
+      return;
+    }
+
+    // Popover do token
+    const popHp = e.target.closest('[data-pop-hp]');
+    if (popHp && selectedTokId) {
+      sendTableOp({ op: 'update_token', id: selectedTokId, hpDelta: Number(popHp.dataset.popHp) || 0 });
+      return;
+    }
+
+    const popCond = e.target.closest('[data-pop-cond]');
+    if (popCond && selectedTokId) {
+      const tok = (getMap().tokens || []).find(function (t) { return t.id === selectedTokId; });
+      if (!tok) return;
+      const cid = popCond.dataset.popCond;
+      const list = Array.isArray(tok.conditions) ? tok.conditions.slice() : [];
+      const idx = list.indexOf(cid);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(cid);
+      sendTableOp({ op: 'update_token', id: selectedTokId, conditions: list });
+      return;
+    }
+
+    const popSize = e.target.closest('[data-pop-size]');
+    if (popSize && selectedTokId) {
+      sendTableOp({ op: 'update_token', id: selectedTokId, size: Number(popSize.dataset.popSize) || 1 });
+      return;
+    }
+
+    const popCol = e.target.closest('[data-pop-col]');
+    if (popCol && selectedTokId) {
+      sendTableOp({ op: 'update_token', id: selectedTokId, color: popCol.dataset.popCol });
+      return;
+    }
+
+    const popAct = e.target.closest('[data-pop-act]');
+    if (popAct) {
+      const act = popAct.dataset.popAct;
+      if (act === 'close') {
+        selectedTokId = '';
+        renderTokensLayer();
+        renderPopover();
+      } else if (act === 'toggle-hidden' && selectedTokId) {
+        const tok = (getMap().tokens || []).find(function (t) { return t.id === selectedTokId; });
+        if (tok) sendTableOp({ op: 'update_token', id: selectedTokId, hidden: !tok.hidden });
+      } else if (act === 'duplicate' && selectedTokId) {
+        sendTableOp({ op: 'duplicate_token', id: selectedTokId });
+      } else if (act === 'remove' && selectedTokId) {
+        const ok = await App.confirm({
+          title: 'Remover Token',
+          message: 'Retirar este token da mesa?',
+          confirmText: 'Remover',
+          danger: true
+        });
+        if (!ok) return;
+        const idToRemove = selectedTokId;
+        selectedTokId = '';
+        sendTableOp({ op: 'remove_token', id: idToRemove });
+      }
+      return;
+    }
+
+    // Ações gerais do VTT
+    const vttAct = e.target.closest('[data-vtt-act]');
+    if (vttAct) {
+      const act = vttAct.dataset.vttAct;
+      if (act === 'toggle-drawer') {
+        drawerOpen = !drawerOpen;
+        renderDrawerChrome();
+        positionPopover();
+      } else if (act === 'toggle-snap') {
+        App.setPref('snapGrid', !App.prefs.snapGrid);
+        renderDock();
+        App.toast(App.prefs.snapGrid ? 'Encaixe na grade ativado.' : 'Movimento livre (sem grade).');
+      } else if (act === 'zoom-in') {
+        zoomAtPoint(1.22);
+      } else if (act === 'zoom-out') {
+        zoomAtPoint(1 / 1.22);
+      } else if (act === 'fit-screen') {
+        fitToScreen();
+      } else if (act === 'clear-npcs') {
+        const ok = await App.confirm({
+          title: 'Limpar NPCs',
+          message: 'Remover todos os inimigos e NPCs da mesa atual (mantendo os jogadores)?',
+          confirmText: 'Limpar',
+          danger: true
+        });
+        if (ok) sendTableOp({ op: 'clear_npcs' });
+      } else if (act === 'save-settings') {
+        sendTableOp({
+          op: 'update_map_settings',
+          grid: Number($('cfg-grid').value) || 0,
+          cellMeters: Number($('cfg-meters').value) || 1.5,
+          gridOffsetX: Number($('cfg-ox').value) || 0,
+          gridOffsetY: Number($('cfg-oy').value) || 0,
+          gridColor: $('cfg-gcol').value || '#ffffff',
+          gridOpacity: Number($('cfg-gop').value),
+          freeMove: Boolean($('cfg-freemove').checked),
+          npcHpMode: $('cfg-npchp').value
+        });
+        App.toast('Ajustes da mesa salvos!', 'ok');
+      }
+      return;
+    }
+
+    // ── Controles da Biblioteca ──
+    const libTabBtn = e.target.closest('[data-lib-tab]');
+    if (libTabBtn) {
+      libTab = libTabBtn.dataset.libTab;
+      draftMap = null;
+      draftNpc = null;
+      draftEnc = null;
+      editMapId = '';
+      editNpcId = '';
+      editEncId = '';
+      renderLibraryView();
+      return;
+    }
+
+    const libAct = e.target.closest('[data-lib-act]');
+    if (libAct) {
+      const act = libAct.dataset.libAct;
+      const lib = getLibrary();
+
+      if (act === 'new-entry') {
+        editMapId = '';
+        editNpcId = '';
+        editEncId = '';
+        if (libTab === 'maps') draftMap = blankMap();
+        else if (libTab === 'npcs') draftNpc = blankNpc();
+        else draftEnc = blankEncounter();
+        renderLibraryView();
+      } else if (act === 'cancel-draft') {
+        draftMap = null;
+        draftNpc = null;
+        draftEnc = null;
+        editMapId = '';
+        editNpcId = '';
+        editEncId = '';
+        renderLibraryView();
+      } else if (act === 'pick-map-img' && draftMap) {
+        pickVttImage({ maxDim: 2200, quality: 0.84 }, function (url) {
+          draftMap.bg = url;
+          renderLibraryView();
+        });
+      } else if (act === 'pick-npc-img' && draftNpc) {
+        pickVttImage({ maxDim: 512, quality: 0.85 }, function (url) {
+          draftNpc.avatar = url;
+          renderLibraryView();
+        });
+      } else if (act === 'save-map' && draftMap) {
+        draftMap.name = ($('lib-map-name').value || '').trim() || 'Mapa sem nome';
+        draftMap.grid = Number($('lib-map-grid').value) || 0;
+        draftMap.cellMeters = Number($('lib-map-meters').value) || 1.5;
+        draftMap.fogOn = Boolean($('lib-map-fog').checked);
+        const list = lib.maps.slice();
+        const idx = list.findIndex(function (x) { return x.id === draftMap.id; });
+        if (idx >= 0) list[idx] = draftMap;
+        else list.push(draftMap);
+        draftMap = null;
+        editMapId = '';
+        saveLibraryPatch({ maps: list }, 'Mapa salvo na biblioteca!');
+      } else if (act === 'save-npc' && draftNpc) {
+        draftNpc.name = ($('lib-npc-name').value || '').trim() || 'NPC sem nome';
+        draftNpc.hp = Math.max(1, Number($('lib-npc-hp').value) || 15);
+        draftNpc.ac = Number($('lib-npc-ac').value) || 12;
+        draftNpc.speed = Math.max(1, Number($('lib-npc-speed').value) || 9);
+        draftNpc.initBonus = Number($('lib-npc-init').value) || 0;
+        draftNpc.size = Number($('lib-npc-size').value) || 1;
+        draftNpc.color = $('lib-npc-color').value || '#9e1b1b';
+        draftNpc.note = ($('lib-npc-note').value || '').trim();
+        const list = lib.npcs.slice();
+        const idx = list.findIndex(function (x) { return x.id === draftNpc.id; });
+        if (idx >= 0) list[idx] = draftNpc;
+        else list.push(draftNpc);
+        draftNpc = null;
+        editNpcId = '';
+        saveLibraryPatch({ npcs: list }, 'NPC salvo no bestiário!');
+      } else if (act === 'enc-add-npc' && draftEnc) {
+        const pick = $('lib-enc-npc-pick');
+        const qtyEl = $('lib-enc-npc-qty');
+        if (pick && pick.value) {
+          draftEnc.name = ($('lib-enc-name').value || '').trim();
+          draftEnc.mapId = ($('lib-enc-map').value || '');
+          draftEnc.items.push({ npcId: pick.value, qty: App.clamp(Number(qtyEl.value) || 1, 1, 12) });
+          renderLibraryView();
+        }
+      } else if (act === 'save-enc' && draftEnc) {
+        draftEnc.name = ($('lib-enc-name').value || '').trim() || 'Encontro sem nome';
+        draftEnc.mapId = ($('lib-enc-map').value || '');
+        const list = lib.encounters.slice();
+        const idx = list.findIndex(function (x) { return x.id === draftEnc.id; });
+        if (idx >= 0) list[idx] = draftEnc;
+        else list.push(draftEnc);
+        draftEnc = null;
+        editEncId = '';
+        saveLibraryPatch({ encounters: list }, 'Encontro salvo!');
+      }
+      return;
+    }
+
+    const encRem = e.target.closest('[data-enc-rem-idx]');
+    if (encRem && draftEnc) {
+      draftEnc.items.splice(Number(encRem.dataset.encRemIdx), 1);
+      renderLibraryView();
+      return;
+    }
+
+    const actMapBtn = e.target.closest('[data-lib-activate]');
+    if (actMapBtn) {
+      const m = getLibrary().maps.find(function (x) { return x.id === actMapBtn.dataset.libActivate; });
+      if (!m) return;
+      const ok = await App.confirm({
+        title: 'Projetar Mapa na Mesa',
+        message: 'Ativar "' + m.name + '" como cena atual? Os tokens dos jogadores serão mantidos e os NPCs da cena anterior serão removidos.',
+        confirmText: 'Projetar'
+      });
+      if (!ok) return;
+      await sendTableOp({ op: 'activate_map', map: m, keepTokens: false, keepFog: false });
+      needsAutoFit = true;
+      App.toast('Mapa "' + m.name + '" projetado na mesa!', 'ok');
+      App.setView('table');
+      return;
+    }
+
+    const editMapBtn = e.target.closest('[data-lib-edit-map]');
+    if (editMapBtn) {
+      const m = getLibrary().maps.find(function (x) { return x.id === editMapBtn.dataset.libEditMap; });
+      if (m) {
+        editMapId = m.id;
+        draftMap = Object.assign({}, m);
+        renderLibraryView();
+      }
+      return;
+    }
+
+    const delMapBtn = e.target.closest('[data-lib-del-map]');
+    if (delMapBtn) {
+      const ok = await App.confirm({ title: 'Excluir Mapa', message: 'Remover este mapa da biblioteca?', confirmText: 'Excluir', danger: true });
+      if (!ok) return;
+      const next = getLibrary().maps.filter(function (x) { return x.id !== delMapBtn.dataset.libDelMap; });
+      saveLibraryPatch({ maps: next }, 'Mapa removido.');
+      return;
+    }
+
+    const libSpawnBtn = e.target.closest('[data-lib-spawn]');
+    if (libSpawnBtn) {
+      const npc = getLibrary().npcs.find(function (x) { return x.id === libSpawnBtn.dataset.libSpawn; });
+      if (npc) {
+        await sendTableOp({ op: 'spawn_npc', npc: npc, hidden: false });
+        App.toast(npc.name + ' invocado na mesa!', 'ok');
+      }
+      return;
+    }
+
+    const editNpcBtn = e.target.closest('[data-lib-edit-npc]');
+    if (editNpcBtn) {
+      const n = getLibrary().npcs.find(function (x) { return x.id === editNpcBtn.dataset.libEditNpc; });
+      if (n) {
+        editNpcId = n.id;
+        draftNpc = Object.assign({}, n);
+        renderLibraryView();
+      }
+      return;
+    }
+
+    const dupNpcBtn = e.target.closest('[data-lib-dup-npc]');
+    if (dupNpcBtn) {
+      const lib = getLibrary();
+      const src = lib.npcs.find(function (x) { return x.id === dupNpcBtn.dataset.libDupNpc; });
+      if (src) {
+        const copy = Object.assign({}, src, {
+          id: 'npc_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 4),
+          name: src.name + ' (Cópia)'
+        });
+        saveLibraryPatch({ npcs: lib.npcs.concat([copy]) }, 'NPC duplicado!');
+      }
+      return;
+    }
+
+    const delNpcBtn = e.target.closest('[data-lib-del-npc]');
+    if (delNpcBtn) {
+      const ok = await App.confirm({ title: 'Excluir NPC', message: 'Remover este NPC do bestiário?', confirmText: 'Excluir', danger: true });
+      if (!ok) return;
+      const next = getLibrary().npcs.filter(function (x) { return x.id !== delNpcBtn.dataset.libDelNpc; });
+      saveLibraryPatch({ npcs: next }, 'NPC removido.');
+      return;
+    }
+
+    const editEncBtn = e.target.closest('[data-lib-edit-enc]');
+    if (editEncBtn) {
+      const en = getLibrary().encounters.find(function (x) { return x.id === editEncBtn.dataset.libEditEnc; });
+      if (en) {
+        editEncId = en.id;
+        draftEnc = { id: en.id, name: en.name, mapId: en.mapId || '', items: (en.items || []).map(function (i) { return Object.assign({}, i); }) };
+        renderLibraryView();
+      }
+      return;
+    }
+
+    const delEncBtn = e.target.closest('[data-lib-del-enc]');
+    if (delEncBtn) {
+      const ok = await App.confirm({ title: 'Excluir Encontro', message: 'Remover este encontro da biblioteca?', confirmText: 'Excluir', danger: true });
+      if (!ok) return;
+      const next = getLibrary().encounters.filter(function (x) { return x.id !== delEncBtn.dataset.libDelEnc; });
+      saveLibraryPatch({ encounters: next }, 'Encontro removido.');
+    }
+  });
+
+  // ── Atalhos de Teclado da Mesa ────────────────────────────────────────────
+  document.addEventListener('keydown', function (e) {
+    if (!mounted || App.getView() !== 'table') return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if (e.code === 'Space' && !spaceDown) {
+      e.preventDefault();
+      spaceDown = true;
+      updateViewportCursor();
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && App.isMaster()) {
+      e.preventDefault();
+      sendFogOp('undo');
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      if (selectedTokId) {
+        selectedTokId = '';
+        renderTokensLayer();
+        renderPopover();
+      } else if (activeTool !== 'move') {
+        activeTool = 'move';
+        renderDock();
+        renderSubbar();
+        updateViewportCursor();
+      }
+      return;
+    }
+
+    const k = e.key.toLowerCase();
+    if (k === 'm') {
+      activeTool = 'move';
+      renderDock();
+      renderSubbar();
+      updateViewportCursor();
+    } else if (k === 'r') {
+      activeTool = 'ruler';
+      renderDock();
+      renderSubbar();
+      updateViewportCursor();
+    } else if (k === 'p') {
+      activeTool = 'ping';
+      renderDock();
+      renderSubbar();
+      updateViewportCursor();
+    } else if (k === 'h' && selectedTokId && App.isMaster()) {
+      const tok = (getMap().tokens || []).find(function (t) { return t.id === selectedTokId; });
+      if (tok) sendTableOp({ op: 'update_token', id: selectedTokId, hidden: !tok.hidden });
+    }
+  });
+
+  document.addEventListener('keyup', function (e) {
+    if (e.code === 'Space' && spaceDown) {
+      spaceDown = false;
+      updateViewportCursor();
+    }
+  });
+
+  // ── Eventos Globais (Navegação, Sync e Foco de Token) ─────────────────────
+  document.addEventListener('app:view', function (e) {
+    const view = e.detail.view;
+    if (view === 'table') {
+      mountTableShell();
+      App.Sync.forceRefresh(false);
+    } else {
+      if (mounted) unmountTableShell();
+      if (view === 'library') {
+        renderLibraryView();
+        App.Sync.forceRefresh(false);
+      }
+    }
+  });
+
+  document.addEventListener('app:sync', function (e) {
+    const d = e.detail || {};
+
+    if (mounted && App.getView() === 'table') {
+      if (d.mapChanged || d.combatChanged || d.rosterChanged) {
+        renderBackground();
+        renderGridStyle();
+        renderFogCanvas();
+        renderTokensLayer();
+        renderHudBottom();
+        if (drawerTab === 'scene' || drawerTab === 'spawn') renderDrawerBody();
+        if (selectedTokId) renderPopover();
+      }
+      if (d.pingChanged && d.state.ping && d.state.ping.id !== lastPingId) {
+        lastPingId = d.state.ping.id;
+        showPingEffect(d.state.ping);
+      }
+    }
+
+    if (App.getView() === 'library' && d.libraryChanged && !draftMap && !draftNpc && !draftEnc) {
+      renderLibraryView();
+    }
+  });
+
+  document.addEventListener('vtt:focus-token', function (e) {
+    if (!mounted || App.getView() !== 'table') return;
+    if (e.detail && e.detail.tokenId) focusTokenById(e.detail.tokenId);
+  });
+
+  document.addEventListener('app:logout', function () {
+    unmountTableShell();
+    lastPingId = '';
   });
 })();
