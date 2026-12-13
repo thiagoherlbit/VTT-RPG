@@ -1,662 +1,797 @@
+// ============================================================================
+// Mesa & Grimório — Sistema de Dados, Combate, Iniciativa & Áudio
+// Caminho: public/play-system.js
+// ============================================================================
 (function () {
   'use strict';
 
-  const POLL_INTERVAL_MS = 4000;
+  const App = window.App;
   const DICE_SIDES = [4, 6, 8, 10, 12, 20, 100];
-  const MAX_VISIBLE_DICE = 8;
-  const FLICKER_STEPS = 9;
-  const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const DIE_SHAPES = {
-    4: '<polygon points="50,8 94,86 6,86"/>',
-    6: '<rect x="14" y="14" width="72" height="72" rx="12"/>',
-    8: '<polygon points="50,4 92,50 50,96 8,50"/>',
-    10: '<polygon points="50,4 90,38 50,96 10,38"/>',
-    12: '<polygon points="50,5 95,38 78,92 22,92 5,38"/>',
-    20: '<polygon points="50,4 91,27 91,73 50,96 9,73 9,27"/><polygon class="facet" points="50,22 76,64 24,64"/>',
-    100: '<circle cx="50" cy="50" r="44"/><circle class="facet" cx="50" cy="50" r="30"/>'
-  };
+  // ── Estado Local ──────────────────────────────────────────────────────────
+  let panelOpen = false;
+  let activeTab = 'dice'; // 'dice' | 'combat'
+  let selSides = 20;
+  let selQty = 1;
+  let selMod = 0;
+  let selMode = ''; // '' | 'adv' | 'dis'
+  let selHidden = false;
+  let customExpr = '';
+  let customLabel = '';
+  let lastRollReq = null;
+  let lastSeenDiceId = '';
+  let lastTurnKey = '';
+  let stripContainer = null;
+  let rollPopTimer = null;
+  let busy = false;
 
-  const state = {
-    key: '',
-    me: null,
-    dice: [],
-    combat: { phase: 'idle', round: 0, turn: 0, order: [], currentTokenId: '' },
-    count: 1,
-    modifier: 0,
-    mode: '',
-    panelOpen: false,
-    muted: false,
-    knownRollIds: null,
-    signature: '',
-    nextFetchAt: 0,
-    announcedTurn: '',
-    lastPhase: 'idle'
-  };
+  // ── Sintetizador de Som Leve (Web Audio API — sem arquivos externos) ──────
+  let audioCtx = null;
 
-  let root = null;
-  let runCounter = 0;
-  let trayBusy = false;
-  let cardBusy = false;
-  let cardTimer = null;
-  let audioContext = null;
-  const cardQueue = [];
-
-  try {
-    state.muted = localStorage.getItem('play-muted') === '1';
-  } catch (error) {
-    state.muted = false;
-  }
-
-  function sessionKey() {
-    return sessionStorage.getItem('fk') || '';
-  }
-
-  function escapeHtml(value) {
-    return String(value == null ? '' : value).replace(/[&<>"]/g, function (char) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[char];
-    });
-  }
-
-  function formatSigned(number) {
-    return number > 0 ? '+' + number : String(number);
-  }
-
-  function clamp(number, min, max) {
-    return Math.max(min, Math.min(max, number));
-  }
-
-  function randomBetween(min, max) {
-    return min + Math.random() * (max - min);
-  }
-
-  function isMasterUser() {
-    return Boolean(state.me && state.me.role === 'master');
-  }
-
-  function showToast(message) {
-    const toastElement = document.getElementById('toast');
-    if (!toastElement) return;
-    toastElement.textContent = message;
-    toastElement.classList.add('on');
-    clearTimeout(showToast.timer);
-    showToast.timer = setTimeout(function () {
-      toastElement.classList.remove('on');
-    }, 3200);
-  }
-
-  async function request(path, method, body) {
-    const response = await fetch('/api/' + path, {
-      method: method || 'GET',
-      headers: { 'content-type': 'application/json', 'x-key': sessionKey() },
-      body: body === undefined ? undefined : JSON.stringify(body)
-    });
-    const payload = await response.json().catch(function () { return {}; });
-    if (!response.ok) throw new Error(payload.error || 'Erro na requisição');
-    return payload;
-  }
-
-  function getAudioContext() {
-    if (state.muted) return null;
-    const AudioConstructor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioConstructor) return null;
-    if (!audioContext) audioContext = new AudioConstructor();
-    if (audioContext.state === 'suspended') audioContext.resume();
-    return audioContext;
-  }
-
-  function playTone(frequency, endFrequency, duration, type, volume) {
-    const context = getAudioContext();
-    if (!context) return;
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-    const now = context.currentTime;
-    oscillator.type = type;
-    oscillator.frequency.setValueAtTime(frequency, now);
-    oscillator.frequency.exponentialRampToValueAtTime(endFrequency, now + duration);
-    gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-    oscillator.start(now);
-    oscillator.stop(now + duration);
-  }
-
-  const sounds = {
-    clack: function () { playTone(randomBetween(320, 580), 90, 0.07, 'square', 0.05); },
-    thud: function () { playTone(140, 50, 0.16, 'triangle', 0.14); },
-    critical: function () {
-      playTone(660, 990, 0.35, 'sine', 0.1);
-      setTimeout(function () { playTone(990, 1320, 0.45, 'sine', 0.08); }, 140);
-    },
-    fumble: function () { playTone(180, 45, 0.6, 'sawtooth', 0.08); }
-  };
-
-  function dieMarkup(sides, text) {
-    return '<svg class="die-svg" viewBox="0 0 100 100" aria-hidden="true">' + DIE_SHAPES[sides] +
-      '<text x="50" y="61" text-anchor="middle">' + text + '</text></svg>';
-  }
-
-  function describeRolls(entry) {
-    const modifierText = entry.modifier ? ' ' + (entry.modifier > 0 ? '+ ' : '− ') + Math.abs(entry.modifier) : '';
-    if (entry.mode) {
-      return '[' + entry.rolls.join(', ') + '] vale ' + entry.kept[0] + modifierText;
-    }
-    return '[' + entry.rolls.join(', ') + ']' + modifierText;
-  }
-
-  function isCritical(entry) {
-    return entry.sides === 20 && entry.kept.length === 1 && entry.kept[0] === 20;
-  }
-
-  function isFumble(entry) {
-    return entry.sides === 20 && entry.kept.length === 1 && entry.kept[0] === 1;
-  }
-
-  function whoLabel(entry) {
-    return (entry.hidden ? '🔒 ' : '') + escapeHtml(entry.who) + (entry.label ? ' · ' + escapeHtml(entry.label) : '');
-  }
-
-  function burst(stage, kind) {
-    for (let index = 0; index < 18; index++) {
-      const spark = document.createElement('i');
-      spark.className = 'spark ' + kind;
-      spark.style.setProperty('--dx', randomBetween(-170, 170).toFixed(0) + 'px');
-      spark.style.setProperty('--dy', randomBetween(-150, 30).toFixed(0) + 'px');
-      stage.appendChild(spark);
-      setTimeout(function () { spark.remove(); }, 1300);
-    }
-  }
-
-  function animateRoll(stage, entry, onDone) {
-    runCounter += 1;
-    const runId = String(runCounter);
-    stage.dataset.run = runId;
-    stage.classList.remove('crit', 'fumble');
-
-    const visibleRolls = entry.rolls.slice(0, MAX_VISIBLE_DICE);
-    const extraCount = entry.rolls.length - visibleRolls.length;
-    const droppedIndex = entry.mode ? (entry.rolls.indexOf(entry.kept[0]) === 0 ? 1 : 0) : -1;
-
-    stage.innerHTML =
-      '<div class="roll-who">' + whoLabel(entry) + '</div>' +
-      '<div class="roll-dice">' +
-      visibleRolls.map(function () {
-        return '<div class="roll-die">' + dieMarkup(entry.sides, '?') + '</div>';
-      }).join('') +
-      (extraCount > 0 ? '<span class="roll-more">+' + extraCount + '</span>' : '') +
-      '</div>' +
-      '<div class="roll-sum"><span class="roll-total"></span></div>' +
-      '<div class="roll-flag"></div>' +
-      '<small class="roll-detail"></small>';
-
-    const diceElements = Array.from(stage.querySelectorAll('.roll-die'));
-    let landedCount = 0;
-
-    function finish() {
-      if (stage.dataset.run !== runId) return;
-      const critical = isCritical(entry);
-      const fumble = isFumble(entry);
-      const totalElement = stage.querySelector('.roll-total');
-      totalElement.textContent = entry.total;
-      totalElement.classList.add('stamp');
-      stage.querySelector('.roll-detail').textContent = entry.expr + ' ' + describeRolls(entry);
-      if (droppedIndex >= 0 && diceElements[droppedIndex]) diceElements[droppedIndex].classList.add('dropped');
-      if (critical || fumble) {
-        stage.classList.add(critical ? 'crit' : 'fumble');
-        stage.querySelector('.roll-flag').textContent = critical ? 'ACERTO CRÍTICO!' : 'FALHA CRÍTICA!';
-        stage.querySelector('.roll-dice').classList.add('shake');
-        burst(stage, critical ? 'ember' : 'blood');
-        (critical ? sounds.critical : sounds.fumble)();
-      }
-      if (onDone) onDone();
-    }
-
-    function landed() {
-      landedCount += 1;
-      if (landedCount === diceElements.length) setTimeout(finish, 180);
-    }
-
-    diceElements.forEach(function (dieElement, index) {
-      const label = dieElement.querySelector('text');
-      const finalValue = visibleRolls[index];
-      if (REDUCED_MOTION) {
-        label.textContent = finalValue;
-        landed();
-        return;
-      }
-      const delay = index * 110;
-      const spin = (Math.random() < 0.5 ? -1 : 1) * (720 + 360 * Math.floor(Math.random() * 2));
-      dieElement.style.setProperty('--fx', randomBetween(-130, 130).toFixed(0) + 'px');
-      dieElement.style.setProperty('--spin', spin + 'deg');
-      dieElement.style.setProperty('--delay', delay + 'ms');
-      dieElement.classList.add('throw');
-
-      let step = 0;
-      function flickerStep() {
-        if (stage.dataset.run !== runId) return;
-        step += 1;
-        if (step > FLICKER_STEPS) {
-          label.textContent = finalValue;
-          dieElement.classList.add('landed');
-          sounds.thud();
-          landed();
-          return;
-        }
-        label.textContent = 1 + Math.floor(Math.random() * entry.sides);
-        if (step % 3 === 0) sounds.clack();
-        setTimeout(flickerStep, 50 + step * 14);
-      }
-      setTimeout(flickerStep, delay + 80);
-    });
-  }
-
-  function idleTrayMarkup() {
-    return '<div class="tray-idle">' + dieMarkup(20, '20') + '<span>Escolha um dado para lançar</span></div>';
-  }
-
-  function animateInTray(entry) {
-    const tray = document.getElementById('play-tray');
-    if (!tray) return;
-    trayBusy = true;
-    animateRoll(tray, entry, function () { trayBusy = false; });
-  }
-
-  function pumpCard() {
-    const card = document.getElementById('play-card');
-    const entry = cardQueue.shift();
-    clearTimeout(cardTimer);
-    if (!entry) {
-      cardBusy = false;
-      card.hidden = true;
-      return;
-    }
-    cardBusy = true;
-    card.hidden = false;
-    card.classList.remove('leaving');
-    animateRoll(card.querySelector('.roll-stage'), entry, function () {
-      cardTimer = setTimeout(function () {
-        card.classList.add('leaving');
-        cardTimer = setTimeout(pumpCard, 400);
-      }, 3200);
-    });
-  }
-
-  function showCard(entry, immediate) {
-    if (immediate) cardQueue.length = 0;
-    cardQueue.push(entry);
-    if (!cardBusy || immediate) pumpCard();
-  }
-
-  function dismissCard() {
-    const card = document.getElementById('play-card');
-    card.querySelector('.roll-stage').dataset.run = '0';
-    pumpCard();
-  }
-
-  function showOwnRoll(entry) {
-    if (state.knownRollIds) state.knownRollIds.add(entry.id);
-    if (state.panelOpen) animateInTray(entry);
-    else showCard(entry, true);
-  }
-
-  function showRemoteRoll(entry) {
-    if (entry.kind === 'initiative') {
-      showToast(entry.who + ' rolou iniciativa: ' + entry.total);
-      return;
-    }
-    if (state.panelOpen) {
-      if (!trayBusy) animateInTray(entry);
-    } else {
-      showCard(entry, false);
-    }
-  }
-
-  async function roll(options) {
-    if (!sessionKey()) return null;
-    getAudioContext();
+  function getAudio() {
+    if (App.prefs.muted) return null;
     try {
-      const result = await request('dice/roll', 'POST', {
-        expr: options.expr,
-        label: options.label || '',
-        mode: options.mode || '',
-        hidden: Boolean(options.hidden)
-      });
-      showOwnRoll(result.entry);
-      fetchState();
-      return result.entry;
-    } catch (error) {
-      showToast(error.message);
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return null;
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    } catch {
       return null;
     }
   }
 
-  function rollFromPanel(sides) {
-    const label = document.getElementById('play-label').value.trim();
-    const hiddenBox = document.getElementById('play-hidden');
-    return roll({
-      expr: state.count + 'd' + sides + (state.modifier ? formatSigned(state.modifier) : ''),
-      label: label,
-      mode: sides === 20 && state.count === 1 ? state.mode : '',
-      hidden: Boolean(hiddenBox && hiddenBox.checked)
-    });
+  function playTone(freq, dur, type, vol, delay) {
+    const ctx = getAudio();
+    if (!ctx) return;
+    const now = ctx.currentTime + (delay || 0);
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type || 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(vol || 0.08, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
   }
 
-  function buildRoot() {
-    root = document.createElement('div');
-    root.id = 'play-root';
-    root.hidden = true;
-    root.innerHTML =
-      '<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>' +
-      '<radialGradient id="play-die-gradient" cx="35%" cy="30%" r="80%">' +
-      '<stop offset="0" stop-color="#c4202e"/><stop offset="0.55" stop-color="#6e0d16"/><stop offset="1" stop-color="#25030a"/>' +
-      '</radialGradient></defs></svg>' +
-      '<button class="bt play-fab" data-play="toggle" aria-label="Abrir mesa de dados">' + dieMarkup(20, '20') + '</button>' +
-      '<span class="play-badge" id="play-badge" hidden>!</span>' +
-      '<section class="pn play-card" id="play-card" hidden><div class="roll-stage"></div><small class="mu">Clique para fechar</small></section>' +
-      '<div class="play-modal" id="play-modal">' +
-      '<section class="pn play-sheet" role="dialog" aria-label="Mesa de dados">' +
-      '<div class="play-top"><h2>🎲 Mesa de Dados</h2>' +
-      '<button class="bt x" data-play="mute" id="play-mute" aria-label="Ligar ou desligar o som"></button>' +
-      '<button class="bt x" data-play="close" aria-label="Fechar">×</button></div>' +
-      '<div class="play-grid">' +
-      '<div class="play-left">' +
-      '<div class="roll-stage dice-tray" id="play-tray">' + idleTrayMarkup() + '</div>' +
-      '<div class="dice-picker">' +
-      DICE_SIDES.map(function (sides) {
-        return '<button class="bt dice-pick" data-play-die="' + sides + '">' + dieMarkup(sides, sides === 100 ? '%' : sides) + '<span>d' + sides + '</span></button>';
-      }).join('') +
-      '</div>' +
-      '<div class="play-steppers">' +
-      '<div class="stepper"><button class="bt x" data-play-step="count:-1" aria-label="Menos dados">−</button><div><small>Quantidade</small><output id="play-count"></output></div><button class="bt x" data-play-step="count:1" aria-label="Mais dados">+</button></div>' +
-      '<div class="stepper"><button class="bt x" data-play-step="modifier:-1" aria-label="Menos bônus">−</button><div><small>Bônus</small><output id="play-modifier"></output></div><button class="bt x" data-play-step="modifier:1" aria-label="Mais bônus">+</button></div>' +
-      '</div>' +
-      '<input id="play-label" placeholder="Motivo da rolagem (opcional)" maxlength="60">' +
-      '<div class="play-modes">' +
-      '<button class="bt" data-play-mode="adv">Vantagem</button>' +
-      '<button class="bt" data-play-mode="dis">Desvantagem</button>' +
-      '<label class="play-hide" id="play-hide-wrap" hidden><input id="play-hidden" type="checkbox"> Rolar escondido</label>' +
-      '</div>' +
-      '</div>' +
-      '<div class="play-right">' +
-      '<div id="play-combat"></div>' +
-      '<div><div class="play-head"><h2>Histórico</h2></div><ol class="play-log" id="play-log"></ol></div>' +
-      '</div>' +
-      '</div>' +
-      '</section></div>';
-    document.body.appendChild(root);
-    root.addEventListener('click', handleClick);
-    document.getElementById('play-card').addEventListener('click', dismissCard);
-    renderControls();
-  }
+  function playDiceSound(entry) {
+    if (App.prefs.muted) return;
+    // Pequeno som de rolagem
+    playTone(190, 0.05, 'square', 0.03, 0);
+    playTone(250, 0.05, 'square', 0.03, 0.05);
+    playTone(215, 0.06, 'triangle', 0.04, 0.11);
 
-  function renderControls() {
-    document.getElementById('play-count').textContent = state.count;
-    document.getElementById('play-modifier').textContent = formatSigned(state.modifier);
-    document.getElementById('play-mute').textContent = state.muted ? '🔇' : '🔊';
-    root.querySelectorAll('[data-play-mode]').forEach(function (button) {
-      button.classList.toggle('on', button.dataset.playMode === state.mode);
-    });
-  }
-
-  function setPanelOpen(open) {
-    state.panelOpen = open;
-    document.getElementById('play-modal').classList.toggle('on', open);
-    if (open) getAudioContext();
-  }
-
-  function handleClick(event) {
-    const target = event.target;
-    if (target.id === 'play-modal') {
-      setPanelOpen(false);
-      return;
-    }
-    const dieButton = target.closest('[data-play-die]');
-    if (dieButton) {
-      rollFromPanel(Number(dieButton.dataset.playDie));
-      return;
-    }
-    const stepButton = target.closest('[data-play-step]');
-    if (stepButton) {
-      const parts = stepButton.dataset.playStep.split(':');
-      const delta = Number(parts[1]);
-      if (parts[0] === 'count') state.count = clamp(state.count + delta, 1, 20);
-      else state.modifier = clamp(state.modifier + delta, -20, 20);
-      renderControls();
-      return;
-    }
-    const modeButton = target.closest('[data-play-mode]');
-    if (modeButton) {
-      state.mode = state.mode === modeButton.dataset.playMode ? '' : modeButton.dataset.playMode;
-      renderControls();
-      return;
-    }
-    const initiativeButton = target.closest('[data-play-init]');
-    if (initiativeButton) {
-      combatAction('roll_initiative', { tokenId: initiativeButton.dataset.playInit });
-      return;
-    }
-    const combatButton = target.closest('[data-play-combat]');
-    if (combatButton) {
-      combatAction(combatButton.dataset.playCombat, {});
-      return;
-    }
-    const control = target.closest('[data-play]');
-    if (!control) return;
-    if (control.dataset.play === 'toggle') setPanelOpen(!state.panelOpen);
-    if (control.dataset.play === 'close') setPanelOpen(false);
-    if (control.dataset.play === 'mute') {
-      state.muted = !state.muted;
-      try {
-        localStorage.setItem('play-muted', state.muted ? '1' : '0');
-      } catch (error) {
-        showToast('Não foi possível lembrar a preferência de som.');
+    if (entry && entry.sides === 20 && Array.isArray(entry.kept) && entry.kept.length === 1) {
+      if (entry.kept[0] === 20) {
+        playTone(523.25, 0.16, 'triangle', 0.09, 0.18);
+        playTone(659.25, 0.18, 'triangle', 0.09, 0.28);
+        playTone(783.99, 0.28, 'triangle', 0.1, 0.39);
+        return;
       }
-      renderControls();
+      if (entry.kept[0] === 1) {
+        playTone(220, 0.18, 'sawtooth', 0.06, 0.18);
+        playTone(155, 0.28, 'sawtooth', 0.07, 0.34);
+        return;
+      }
+    }
+    playTone(340, 0.12, 'triangle', 0.06, 0.18);
+  }
+
+  function playTurnChime() {
+    if (App.prefs.muted) return;
+    playTone(440, 0.14, 'sine', 0.07, 0);
+    playTone(587.33, 0.22, 'sine', 0.08, 0.12);
+  }
+
+  // ── Acesso ao Estado Sincronizado ─────────────────────────────────────────
+  function getCombat() {
+    return App.Sync.state.combat || { phase: 'idle', round: 0, turn: 0, order: [], currentTokenId: '' };
+  }
+
+  function getDiceLog() {
+    return App.Sync.state.dice || [];
+  }
+
+  function getMapTokens() {
+    const m = App.Sync.state.map;
+    return (m && Array.isArray(m.tokens)) ? m.tokens : [];
+  }
+
+  function myPendingInitEntries() {
+    const c = getCombat();
+    const me = App.getUser();
+    if (!me || c.phase !== 'rolling') return [];
+    return (c.order || []).filter(function (e) {
+      return e.init === null && e.alive && (App.isMaster() || e.owner === me.id);
+    });
+  }
+
+  function currentTurnEntry() {
+    const c = getCombat();
+    if (c.phase !== 'running') return null;
+    if (c.currentTokenId) {
+      return (c.order || []).find(function (e) { return e.tokenId === c.currentTokenId; }) || null;
+    }
+    return (c.order || [])[c.turn] || null;
+  }
+
+  function isMyTurnNow() {
+    const me = App.getUser();
+    const cur = currentTurnEntry();
+    if (!me || !cur) return false;
+    return App.isMaster() ? cur.kind === 'npc' : cur.owner === me.id;
+  }
+
+  function getCurrentExpr() {
+    if (customExpr.trim()) return customExpr.trim();
+    const base = selQty + 'd' + selSides;
+    if (!selMod) return base;
+    return base + (selMod > 0 ? '+' : '') + selMod;
+  }
+
+  // ── Contêineres Fixos do Play System (FAB + Painel) ───────────────────────
+  let fabEl = null;
+  let panelEl = null;
+  let rollPopEl = null;
+
+  function ensureShell() {
+    if (!fabEl) {
+      fabEl = document.createElement('div');
+      fabEl.className = 'play-fab';
+      fabEl.id = 'play-fab';
+      document.body.appendChild(fabEl);
+    }
+    if (!panelEl) {
+      panelEl = document.createElement('section');
+      panelEl.className = 'play-panel';
+      panelEl.id = 'play-panel';
+      panelEl.setAttribute('aria-label', 'Painel de Dados e Combate');
+      document.body.appendChild(panelEl);
     }
   }
 
-  function renderLog() {
-    const list = document.getElementById('play-log');
-    list.innerHTML = state.dice.length
-      ? state.dice.slice().reverse().map(function (entry) {
-          return '<li class="' + (entry.hidden ? 'secret' : '') + '">' +
-            '<span><strong>' + escapeHtml(entry.who) + '</strong> ' + escapeHtml(entry.label || entry.expr) + '</span>' +
-            '<b>' + entry.total + '</b>' +
-            '<small>' + escapeHtml(entry.expr + ' ' + describeRolls(entry)) + (entry.hidden ? ' · escondido' : '') + '</small>' +
-            '</li>';
+  function hideAll() {
+    panelOpen = false;
+    if (fabEl) fabEl.hidden = true;
+    if (panelEl) panelEl.classList.remove('on');
+    if (rollPopEl) {
+      rollPopEl.remove();
+      rollPopEl = null;
+    }
+  }
+
+  function renderFab() {
+    ensureShell();
+    if (!App.getUser()) {
+      hideAll();
+      return;
+    }
+    fabEl.hidden = false;
+
+    const c = getCombat();
+    const pendingMine = myPendingInitEntries();
+    const myTurn = isMyTurnNow();
+    const needAlert = (c.phase === 'rolling' && pendingMine.length > 0) || (c.phase === 'running' && myTurn);
+
+    let combatLabel = '⚔️ Combate';
+    if (c.phase === 'rolling') {
+      combatLabel = pendingMine.length ? '⚔️ Rolar Iniciativa!' : '⚔️ Iniciativa...';
+    } else if (c.phase === 'running') {
+      const cur = currentTurnEntry();
+      combatLabel = myTurn
+        ? '⚔️ SEU TURNO!'
+        : '⚔️ R' + c.round + (cur ? ' · ' + cur.name.slice(0, 12) : '');
+    }
+
+    fabEl.innerHTML =
+      '<button type="button" class="bt ' + (panelOpen && activeTab === 'dice' ? 'gold' : '') + '" data-play-open="dice" title="Abrir Mesa de Dados (Atalho: D)">🎲 Dados</button>' +
+      '<button type="button" class="bt ' + (needAlert ? 'alert' : (panelOpen && activeTab === 'combat' ? 'gold' : '')) + '" data-play-open="combat" title="Abrir Painel de Combate">' + App.esc(combatLabel) + '</button>';
+  }
+
+  // ── Renderização do Painel (Aba Dados / Aba Combate) ──────────────────────
+  function formatEntryRolls(entry) {
+    if (!entry.rolls || !entry.rolls.length) return '';
+    const raw = entry.rolls.join(', ');
+    if (entry.mode === 'adv') return '[' + raw + '] (Vantagem → ' + entry.kept[0] + ')';
+    if (entry.mode === 'dis') return '[' + raw + '] (Desvantagem → ' + entry.kept[0] + ')';
+    return '[' + raw + ']' + (entry.modifier ? ' ' + App.formatSigned(entry.modifier) : '');
+  }
+
+  function critClass(entry) {
+    if (!entry || entry.sides !== 20 || !entry.kept || entry.kept.length !== 1) return '';
+    if (entry.kept[0] === 20) return 'crit';
+    if (entry.kept[0] === 1) return 'fumble';
+    return '';
+  }
+
+  function renderDiceTabHtml() {
+    const log = getDiceLog();
+    const latestRoll = [].concat(log).reverse().find(function (x) { return x.kind !== 'event'; }) || null;
+    const canAdv = !customExpr.trim() && selQty === 1 && selSides === 20;
+
+    let bannerHtml = '';
+    if (latestRoll) {
+      const cc = critClass(latestRoll);
+      bannerHtml =
+        '<div class="dice-result-banner">' +
+        '<div style="min-width:0">' +
+        '<div style="font-size:.82rem;color:var(--mu)">' +
+        App.esc(latestRoll.who) + (latestRoll.hidden ? ' · 👁️ Oculta' : '') +
+        (latestRoll.label ? ' — <strong style="color:#f6e2a8">' + App.esc(latestRoll.label) + '</strong>' : '') +
+        '</div>' +
+        '<div style="font:.78rem var(--tp);color:var(--mu)">' + App.esc(latestRoll.expr) + ' ' + App.esc(formatEntryRolls(latestRoll)) + '</div>' +
+        '</div>' +
+        '<div class="dice-result-total ' + cc + '">' + latestRoll.total + '</div>' +
+        '</div>';
+    }
+
+    const logItemsHtml = log.length
+      ? [].concat(log).reverse().map(function (entry) {
+          if (entry.kind === 'event') {
+            return '<div class="log-item event-item"><span>📜 ' + App.esc(entry.label) + '</span></div>';
+          }
+          const cc = critClass(entry);
+          return (
+            '<div class="log-item' + (entry.hidden ? ' hidden-roll' : '') + '">' +
+            '<div style="min-width:0;flex:1">' +
+            '<div><strong>' + App.esc(entry.who) + '</strong>' +
+            (entry.label ? ' <span class="mu">· ' + App.esc(entry.label) + '</span>' : '') +
+            (entry.hidden ? ' <span style="color:#c893eb;font-size:.75rem">👁️ Oculta</span>' : '') +
+            '</div>' +
+            '<div style="font:.74rem var(--tp);color:var(--mu)">' + App.esc(entry.expr) + ' ' + App.esc(formatEntryRolls(entry)) + '</div>' +
+            '</div>' +
+            '<button type="button" class="bt sm x" data-repeat-expr="' + App.esc(entry.expr) + '" data-repeat-label="' + App.esc(entry.label) + '" title="Repetir esta rolagem">↻</button>' +
+            '<span class="log-total ' + cc + '">' + entry.total + '</span>' +
+            '</div>'
+          );
         }).join('')
-      : '<li class="mu">Nenhuma rolagem ainda.</li>';
+      : '<p class="mu" style="margin:6px 0;text-align:center">Nenhuma rolagem registrada ainda.</p>';
+
+    return (
+      bannerHtml +
+      '<div class="dice-grid">' +
+      DICE_SIDES.map(function (s) {
+        return '<button type="button" class="dice-btn ' + (!customExpr.trim() && selSides === s ? 'on' : '') + '" data-dice-side="' + s + '">d' + s + '</button>';
+      }).join('') +
+      '<button type="button" class="dice-btn" data-play-act="reset-dice" title="Limpar filtros">↺</button>' +
+      '</div>' +
+
+      '<div class="vtt-form-grid">' +
+      '<div><label class="lab">Quantidade</label><input type="number" min="1" max="20" id="dice-qty" value="' + selQty + '"></div>' +
+      '<div><label class="lab">Modificador</label><input type="number" min="-99" max="99" id="dice-mod" value="' + selMod + '"></div>' +
+      '</div>' +
+
+      '<div class="dice-expr-row">' +
+      '<input id="dice-custom" value="' + App.esc(customExpr) + '" placeholder="Ou fórmula livre: 2d6+1d4+3">' +
+      '<input id="dice-label" value="' + App.esc(customLabel) + '" placeholder="Rótulo (ex: Espada)" style="max-width:44%">' +
+      '</div>' +
+
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px">' +
+      '<div style="display:flex;gap:4px">' +
+      '<button type="button" class="bt sm ' + (selMode === 'adv' ? 'gold' : '') + '" data-dice-mode="adv"' + (canAdv ? '' : ' disabled title="Disponível para 1d20"') + '>Vantagem</button>' +
+      '<button type="button" class="bt sm ' + (selMode === 'dis' ? 'danger' : '') + '" data-dice-mode="dis"' + (canAdv ? '' : ' disabled title="Disponível para 1d20"') + '>Desvant.</button>' +
+      '</div>' +
+      (App.isMaster()
+        ? '<label class="vtt-check"><input type="checkbox" id="dice-hidden"' + (selHidden ? ' checked' : '') + '> 👁️ Oculta</label>'
+        : '') +
+      '</div>' +
+
+      '<div style="display:flex;gap:6px">' +
+      '<button type="button" class="bt gold" style="flex:1" data-play-act="roll-now">🎲 Rolar ' + App.esc(getCurrentExpr()) + '</button>' +
+      (lastRollReq ? '<button type="button" class="bt sm" data-play-act="repeat-last" title="Repetir última rolagem">↻ Repetir</button>' : '') +
+      '</div>' +
+
+      '<div class="drawer-sec" style="padding:8px">' +
+      '<h3>📜 Histórico da Mesa <small>(' + log.length + ')</small></h3>' +
+      '<div class="dice-log">' + logItemsHtml + '</div>' +
+      '</div>'
+    );
   }
 
-  function orderRow(entry, index) {
-    const combat = state.combat;
-    const classes = ['play-row'];
-    if (combat.phase === 'running' && index === combat.turn) classes.push('current');
-    if (!entry.present || !entry.alive) classes.push('out');
-    const canRoll = combat.phase === 'rolling' && entry.init === null && (isMasterUser() || entry.owner === state.me.id);
-    return '<li class="' + classes.join(' ') + '">' +
-      '<span>' + (entry.kind === 'npc' ? '👹' : '🗡️') + '</span>' +
-      '<span class="play-name">' + escapeHtml(entry.name) + '</span>' +
-      '<span class="play-init">' + (entry.init === null ? '—' : entry.init) + '</span>' +
-      (canRoll ? '<button class="bt" data-play-init="' + escapeHtml(entry.tokenId) + '">d20' + (entry.mod ? formatSigned(entry.mod) : '') + '</button>' : '') +
-      '</li>';
-  }
+  function renderCombatTabHtml() {
+    const c = getCombat();
+    const master = App.isMaster();
+    const me = App.getUser();
+    const cur = currentTurnEntry();
+    const tokens = getMapTokens();
 
-  function renderCombat() {
-    const box = document.getElementById('play-combat');
-    const combat = state.combat;
-    const master = isMasterUser();
-    const rows = '<ol class="play-order">' + combat.order.map(orderRow).join('') + '</ol>';
-
-    if (combat.phase === 'idle') {
-      box.innerHTML = '<div class="play-head"><h2>⚔️ Combate</h2></div>' +
+    let headerHtml = '';
+    if (c.phase === 'idle') {
+      headerHtml =
+        '<div class="drawer-sec" style="text-align:center">' +
+        '<strong>Nenhum combate em andamento</strong>' +
+        '<p class="mu" style="margin:0;font-size:.86rem">' +
         (master
-          ? '<button class="bt" style="width:100%" data-play-combat="start">Iniciar combate com os tokens da mesa</button>'
-          : '<p class="mu">Nenhum combate em andamento. Os personagens só se movem durante o combate.</p>');
-      return;
+          ? 'Posicione os jogadores e inimigos na Mesa e clique abaixo para pedir iniciativa.'
+          : 'Aguardando o Mestre iniciar o combate. Fora de combate você pode explorar livremente se o Mestre permitir.') +
+        '</p>' +
+        (master ? '<button type="button" class="bt gold" data-combat-op="start">⚔️ Iniciar Combate</button>' : '') +
+        '</div>';
+    } else if (c.phase === 'rolling') {
+      headerHtml =
+        '<div class="drawer-sec">' +
+        '<h3>🎲 Rolagem de Iniciativa</h3>' +
+        '<p class="mu" style="margin:0;font-size:.84rem">Cada participante deve rolar sua iniciativa para definir a ordem dos turnos.</p>' +
+        (master
+          ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+            '<button type="button" class="bt sm gold" data-combat-op="roll_pending">🎲 Rolar Todos Pendentes</button>' +
+            '<button type="button" class="bt sm danger" data-combat-op="stop">🛑 Cancelar</button>' +
+            '</div>'
+          : '') +
+        '</div>';
+    } else {
+      const canEndTurn = cur && (master || (me && cur.owner === me.id));
+      const rem = cur ? Math.max(0, Math.round((cur.limit - cur.moved) * 10) / 10) : 0;
+      headerHtml =
+        '<div class="drawer-sec">' +
+        '<h3>⚔️ Rodada ' + c.round + (cur ? ' · ' + App.esc(cur.name) : '') + '</h3>' +
+        (cur ? '<div style="font:.82rem var(--tp);color:var(--mu)">Movimento restante: <strong style="color:#f6e2a8">' + rem + 'm</strong> / ' + cur.limit + 'm</div>' : '') +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        (master ? '<button type="button" class="bt sm" data-combat-op="prev_turn" title="Voltar turno">◀</button>' : '') +
+        (canEndTurn ? '<button type="button" class="bt sm gold" style="flex:1" data-combat-op="end_turn">✅ Encerrar Turno ▶</button>' : '') +
+        (master ? '<button type="button" class="bt sm danger" data-combat-op="stop">🛑 Encerrar</button>' : '') +
+        '</div>' +
+        '</div>';
     }
 
-    if (combat.phase === 'rolling') {
-      box.innerHTML = '<div class="play-head"><h2>⚔️ Iniciativa</h2></div>' +
-        '<p class="mu">Cada um rola seu d20. Quando todos rolarem, a ordem dos turnos se monta sozinha.</p>' + rows +
-        (master
-          ? '<div class="play-actions"><button class="bt" data-play-combat="roll_pending">Rolar pendentes</button><button class="bt" data-play-combat="stop">Cancelar</button></div>'
-          : '');
-      return;
-    }
-
-    const current = combat.order[combat.turn];
-    const remaining = current ? Math.max(0, current.limit - current.moved) : 0;
-    const movement = current && current.limit
-      ? '<div class="vtt-move-bar"><i style="width:' + clamp((remaining / current.limit) * 100, 0, 100) + '%"></i></div>' +
-        '<p class="mu">Movimento de ' + escapeHtml(current.name) + ': ' + remaining.toFixed(1).replace('.', ',') + 'm / ' + String(current.limit).replace('.', ',') + 'm</p>'
+    const orderHtml = (c.order || []).length
+      ? '<div style="display:grid;gap:6px">' +
+        c.order.map(function (entry) {
+          const isCur = c.phase === 'running' && cur && cur.tokenId === entry.tokenId;
+          const canRollMine = c.phase === 'rolling' && entry.init === null && entry.alive && (master || (me && entry.owner === me.id));
+          const rem = Math.max(0, Math.round((entry.limit - entry.moved) * 10) / 10);
+          return (
+            '<div class="combat-row' + (isCur ? ' active' : '') + (!entry.alive ? ' dead' : '') + '">' +
+            '<button type="button" class="init-av" data-focus-tok="' + App.esc(entry.tokenId) + '" title="Centralizar câmera neste token">' +
+            (entry.avatar ? '<img src="' + App.esc(entry.avatar) + '" alt="">' : App.esc((entry.name || '?').slice(0, 2).toUpperCase())) +
+            '</button>' +
+            '<div style="flex:1;min-width:0">' +
+            '<div style="font-size:.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><strong>' + App.esc(entry.name) + '</strong>' + (entry.hidden ? ' 👁️' : '') + '</div>' +
+            '<div style="font:.73rem var(--tp);color:var(--mu)">' +
+            (!entry.alive ? 'Caído' : (isCur ? 'Mov: ' + rem + '/' + entry.limit + 'm' : 'Mod ' + App.formatSigned(entry.mod))) +
+            '</div>' +
+            '</div>' +
+            (canRollMine
+              ? '<button type="button" class="bt sm gold" data-roll-init="' + App.esc(entry.tokenId) + '">🎲 Rolar</button>'
+              : (master
+                  ? '<input type="number" class="combat-init-input" data-edit-init="' + App.esc(entry.tokenId) + '" value="' + (entry.init === null ? '' : entry.init) + '" placeholder="—" title="Editar iniciativa">'
+                  : '<span class="init-score" style="min-width:1.8rem;text-align:right">' + (entry.init === null ? '—' : entry.init) + '</span>')) +
+            (master ? '<button type="button" class="bt sm x" data-rem-comb="' + App.esc(entry.tokenId) + '" title="Remover do combate">×</button>' : '') +
+            '</div>'
+          );
+        }).join('') +
+        '</div>'
       : '';
-    const canEnd = current && (master || current.owner === state.me.id);
-    box.innerHTML = '<div class="play-head"><h2>⚔️ Rodada ' + combat.round + '</h2></div>' + rows + movement +
-      '<div class="play-actions">' +
-      (canEnd ? '<button class="bt" data-play-combat="end_turn">Encerrar turno</button>' : '') +
-      (master ? '<button class="bt" data-play-combat="stop">Encerrar combate</button>' : '') +
+
+    // Reforços (tokens na mesa que ainda não estão na iniciativa)
+    let reinforceHtml = '';
+    if (master && c.phase !== 'idle') {
+      const inCombatIds = new Set((c.order || []).map(function (e) { return e.tokenId; }));
+      const available = tokens.filter(function (t) {
+        return !inCombatIds.has(t.id) && (t.kind !== 'npc' || Number(t.hp) > 0);
+      });
+      if (available.length) {
+        reinforceHtml =
+          '<div class="drawer-sec">' +
+          '<h3>➕ Adicionar Reforço</h3>' +
+          '<div style="display:flex;gap:6px">' +
+          '<select id="combat-add-tok" style="flex:1">' +
+          available.map(function (t) {
+            return '<option value="' + App.esc(t.id) + '">' + App.esc(t.name) + (t.hidden ? ' (Oculto)' : '') + '</option>';
+          }).join('') +
+          '</select>' +
+          '<button type="button" class="bt sm gold" data-play-act="add-reinforce">+ Entrar</button>' +
+          '</div>' +
+          '</div>';
+      }
+    }
+
+    return headerHtml + orderHtml + reinforceHtml;
+  }
+
+  function renderPanel() {
+    ensureShell();
+    if (!App.getUser()) {
+      hideAll();
+      return;
+    }
+
+    panelEl.classList.toggle('on', panelOpen);
+    if (!panelOpen) return;
+
+    panelEl.innerHTML =
+      '<div class="play-head">' +
+      '<div class="drawer-tabs">' +
+      '<button type="button" class="bt ' + (activeTab === 'dice' ? 'on' : '') + '" data-play-tab="dice">🎲 Dados</button>' +
+      '<button type="button" class="bt ' + (activeTab === 'combat' ? 'on' : '') + '" data-play-tab="combat">⚔️ Combate</button>' +
+      '</div>' +
+      '<div style="display:flex;gap:4px">' +
+      '<button type="button" class="bt sm x" data-play-act="toggle-mute" title="' + (App.prefs.muted ? 'Ativar sons' : 'Silenciar sons') + '">' + (App.prefs.muted ? '🔇' : '🔊') + '</button>' +
+      '<button type="button" class="bt sm x" data-play-act="close" title="Fechar">×</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="play-body">' +
+      (activeTab === 'dice' ? renderDiceTabHtml() : renderCombatTabHtml()) +
       '</div>';
   }
 
-  function renderBadge() {
-    const badge = document.getElementById('play-badge');
-    const combat = state.combat;
-    let needsAttention = false;
-    if (state.me && !isMasterUser()) {
-      if (combat.phase === 'rolling') {
-        needsAttention = combat.order.some(function (entry) {
-          return entry.owner === state.me.id && entry.init === null;
-        });
-      } else if (combat.phase === 'running') {
-        const current = combat.order[combat.turn];
-        needsAttention = Boolean(current && current.owner === state.me.id);
+  // ── Faixa Compacta de Iniciativa no Topo do VTT ───────────────────────────
+  function renderInitStrip(container) {
+    if (container) stripContainer = container;
+    const el = stripContainer;
+    if (!el) return;
+
+    const c = getCombat();
+    if (!App.getUser() || c.phase === 'idle' || !(c.order || []).length) {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+
+    el.hidden = false;
+    const master = App.isMaster();
+    const me = App.getUser();
+    const cur = currentTurnEntry();
+    const pendingMine = myPendingInitEntries();
+    const canEnd = c.phase === 'running' && cur && (master || (me && cur.owner === me.id));
+
+    const cardsHtml = c.order.map(function (entry) {
+      const isCur = c.phase === 'running' && cur && cur.tokenId === entry.tokenId;
+      return (
+        '<button type="button" class="init-card' + (isCur ? ' active' : '') + (!entry.alive ? ' dead' : '') + '" data-focus-tok="' + App.esc(entry.tokenId) + '" title="Centralizar câmera em ' + App.esc(entry.name) + '">' +
+        '<span class="init-av">' + (entry.avatar ? '<img src="' + App.esc(entry.avatar) + '" alt="">' : App.esc((entry.name || '?').slice(0, 2).toUpperCase())) + '</span>' +
+        '<span>' + App.esc(entry.name.slice(0, 14)) + '</span>' +
+        '<span class="init-score">' + (entry.init === null ? '?' : entry.init) + '</span>' +
+        '</button>'
+      );
+    }).join('');
+
+    let actsHtml = '';
+    if (c.phase === 'rolling') {
+      if (pendingMine.length && !master) {
+        actsHtml = '<button type="button" class="bt sm gold" data-roll-init="' + App.esc(pendingMine[0].tokenId) + '">🎲 Rolar Init</button>';
+      } else if (master) {
+        actsHtml = '<button type="button" class="bt sm gold" data-combat-op="roll_pending">🎲 Rolar Todos</button>';
       }
+    } else if (c.phase === 'running') {
+      actsHtml =
+        (master ? '<button type="button" class="bt sm x" data-combat-op="prev_turn" title="Turno anterior">◀</button>' : '') +
+        (canEnd ? '<button type="button" class="bt sm gold" data-combat-op="end_turn">Próximo ▶</button>' : '');
     }
-    badge.hidden = !needsAttention;
+
+    el.innerHTML =
+      '<span class="init-round">' + (c.phase === 'rolling' ? '🎲 Iniciativa' : 'R' + c.round) + '</span>' +
+      '<div class="init-cards">' + cardsHtml + '</div>' +
+      (actsHtml ? '<div class="init-strip-acts">' + actsHtml + '</div>' : '');
   }
 
-  function announceTurn() {
-    const combat = state.combat;
-    const current = combat.phase === 'running' ? combat.order[combat.turn] : null;
-    const signature = current ? combat.round + ':' + combat.turn + ':' + current.tokenId : '';
-    if (signature === state.announcedTurn) return;
-    state.announcedTurn = signature;
-    if (current && !isMasterUser() && current.owner === state.me.id) {
-      showToast('É a sua vez, ' + current.name + '!');
-      sounds.critical();
-    }
-  }
-
-  function announcePhase() {
-    const phase = state.combat.phase;
-    if (phase === state.lastPhase) return;
-    const previous = state.lastPhase;
-    state.lastPhase = phase;
-    if (phase === 'rolling' && previous === 'idle' && !isMasterUser()) {
-      showToast('Combate iniciado! Role sua iniciativa.');
-    }
-  }
-
-  function applyState(data) {
-    state.me = data.me;
-    state.dice = data.dice;
-    state.combat = data.combat;
-
-    const firstLoad = state.knownRollIds === null;
-    if (firstLoad) state.knownRollIds = new Set();
-    data.dice.forEach(function (entry) {
-      if (state.knownRollIds.has(entry.id)) return;
-      state.knownRollIds.add(entry.id);
-      if (!firstLoad && entry.whoId !== state.me.id) showRemoteRoll(entry);
+  // ── Toast Flutuante de Nova Rolagem (Quando o Painel Está Fechado) ────────
+  function showRollPopup(entry) {
+    if (panelOpen || !entry || entry.kind === 'event') return;
+    if (rollPopEl) rollPopEl.remove();
+    const cc = critClass(entry);
+    rollPopEl = document.createElement('div');
+    rollPopEl.className = 'roll-toast-pop';
+    rollPopEl.innerHTML =
+      '<div style="min-width:0;flex:1">' +
+      '<div style="font-size:.82rem"><strong>' + App.esc(entry.who) + '</strong>' + (entry.label ? ' · ' + App.esc(entry.label) : '') + '</div>' +
+      '<div style="font:.74rem var(--tp);color:var(--mu)">' + App.esc(entry.expr) + ' ' + App.esc(formatEntryRolls(entry)) + '</div>' +
+      '</div>' +
+      '<div class="dice-result-total ' + cc + '" style="font-size:1.6rem">' + entry.total + '</div>';
+    rollPopEl.addEventListener('click', function () {
+      if (rollPopEl) { rollPopEl.remove(); rollPopEl = null; }
+      panelOpen = true;
+      activeTab = 'dice';
+      renderFab();
+      renderPanel();
     });
-
-    const signature = JSON.stringify([data.dice.map(function (entry) { return entry.id; }), data.combat]);
-    if (signature !== state.signature) {
-      state.signature = signature;
-      root.hidden = false;
-      document.getElementById('play-hide-wrap').hidden = !isMasterUser();
-      renderLog();
-      renderCombat();
-      renderBadge();
-      document.dispatchEvent(new CustomEvent('play:update'));
-    }
-    announcePhase();
-    announceTurn();
+    document.body.appendChild(rollPopEl);
+    clearTimeout(rollPopTimer);
+    rollPopTimer = setTimeout(function () {
+      if (rollPopEl) { rollPopEl.remove(); rollPopEl = null; }
+    }, 4500);
   }
 
-  async function fetchState() {
-    if (!sessionKey()) return;
+  // ── Ações de API (Dados e Combate) ────────────────────────────────────────
+  async function executeRoll(expr, opts) {
+    if (busy) return;
+    const cfg = opts || {};
+    const cleanExpr = String(expr || '').trim();
+    if (!cleanExpr) return;
+
+    busy = true;
     try {
-      applyState(await request('play/state'));
-    } catch (error) {
-      return;
+      const res = await App.api('dice/roll', 'POST', {
+        expr: cleanExpr,
+        mode: cfg.mode || '',
+        label: cfg.label || '',
+        hidden: Boolean(cfg.hidden)
+      });
+      lastRollReq = { expr: cleanExpr, mode: cfg.mode || '', label: cfg.label || '', hidden: Boolean(cfg.hidden) };
+      if (res.entry) {
+        lastSeenDiceId = res.entry.id;
+        playDiceSound(res.entry);
+        if (!panelOpen) showRollPopup(res.entry);
+      }
+      await App.Sync.forceRefresh(false);
+    } catch (err) {
+      App.toast(err.message || 'Expressão de dados inválida.', 'err');
+    } finally {
+      busy = false;
     }
   }
 
-  async function combatAction(operation, extra) {
-    if (operation === 'stop' && !confirm('Encerrar o combate?')) return;
-    getAudioContext();
+  async function executeCombatOp(payload) {
+    if (busy) return;
+    busy = true;
     try {
-      const result = await request('combat', 'POST', Object.assign({ op: operation }, extra));
-      if (result.entry) showOwnRoll(result.entry);
-      await fetchState();
-    } catch (error) {
-      showToast(error.message);
+      const res = await App.api('combat', 'POST', payload);
+      if (res.entry) {
+        lastSeenDiceId = res.entry.id;
+        playDiceSound(res.entry);
+      }
+      await App.Sync.forceRefresh(false);
+    } catch (err) {
+      App.toast(err.message || 'Erro ao atualizar combate.', 'err');
+    } finally {
+      busy = false;
     }
   }
 
-  function moveRule(tokenId, isMaster) {
-    if (isMaster) return null;
-    const combat = state.combat;
-    const current = combat.phase === 'running' ? combat.order[combat.turn] : null;
-    if (!current) {
-      return { allowed: false, remaining: 0, reason: 'Só é possível se mover durante o combate, no seu turno.' };
+  // ── Delegação de Eventos ──────────────────────────────────────────────────
+  document.addEventListener('input', function (e) {
+    const t = e.target;
+    if (t.id === 'dice-qty') {
+      selQty = App.clamp(Number(t.value) || 1, 1, 20);
+      customExpr = '';
+      if (selQty !== 1) selMode = '';
+      updateRollButtonLabel();
+    } else if (t.id === 'dice-mod') {
+      selMod = App.clamp(Number(t.value) || 0, -99, 99);
+      customExpr = '';
+      updateRollButtonLabel();
+    } else if (t.id === 'dice-custom') {
+      customExpr = t.value;
+      if (customExpr.trim()) selMode = '';
+      updateRollButtonLabel();
+    } else if (t.id === 'dice-label') {
+      customLabel = t.value;
     }
-    if (current.tokenId !== tokenId) {
-      return { allowed: false, remaining: 0, reason: 'Ainda não é o turno deste personagem.' };
-    }
-    return { allowed: true, remaining: Math.max(0, current.limit - current.moved), reason: '' };
-  }
-
-  function tick() {
-    const key = sessionKey();
-    if (!key) {
-      root.hidden = true;
-      setPanelOpen(false);
-      state.key = '';
-      state.me = null;
-      state.knownRollIds = null;
-      state.signature = '';
-      state.announcedTurn = '';
-      state.lastPhase = 'idle';
-      return;
-    }
-    if (key !== state.key) {
-      state.key = key;
-      state.knownRollIds = null;
-      state.signature = '';
-      state.nextFetchAt = 0;
-    }
-    if (document.hidden || Date.now() < state.nextFetchAt) return;
-    state.nextFetchAt = Date.now() + POLL_INTERVAL_MS;
-    fetchState();
-  }
-
-  document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && state.panelOpen) setPanelOpen(false);
   });
 
-  window.Play = {
-    roll: roll,
-    refresh: fetchState,
-    moveRule: moveRule,
-    currentTokenId: function () { return state.combat.currentTokenId || ''; }
-  };
+  function updateRollButtonLabel() {
+    if (!panelEl) return;
+    const btn = panelEl.querySelector('[data-play-act="roll-now"]');
+    if (btn) btn.textContent = '🎲 Rolar ' + getCurrentExpr();
+  }
 
-  buildRoot();
-  document.getElementById('play-tray').dataset.run = '0';
-  setInterval(tick, 1000);
-  tick();
+  document.addEventListener('change', function (e) {
+    const t = e.target;
+    if (t.id === 'dice-hidden') {
+      selHidden = Boolean(t.checked);
+      return;
+    }
+    if (t.dataset.editInit) {
+      const val = t.value.trim();
+      if (val === '') return;
+      executeCombatOp({ op: 'set_initiative', tokenId: t.dataset.editInit, init: Number(val) || 0 });
+    }
+  });
+
+  document.addEventListener('click', async function (e) {
+    // Abrir / alternar painel pelo FAB
+    const openBtn = e.target.closest('[data-play-open]');
+    if (openBtn) {
+      const targetTab = openBtn.dataset.playOpen;
+      if (panelOpen && activeTab === targetTab) {
+        panelOpen = false;
+      } else {
+        panelOpen = true;
+        activeTab = targetTab;
+      }
+      renderFab();
+      renderPanel();
+      return;
+    }
+
+    // Trocar aba dentro do painel
+    const tabBtn = e.target.closest('[data-play-tab]');
+    if (tabBtn) {
+      activeTab = tabBtn.dataset.playTab;
+      renderFab();
+      renderPanel();
+      return;
+    }
+
+    // Selecionar tipo de dado (d4..d100)
+    const sideBtn = e.target.closest('[data-dice-side]');
+    if (sideBtn) {
+      selSides = Number(sideBtn.dataset.diceSide) || 20;
+      customExpr = '';
+      if (selSides !== 20) selMode = '';
+      renderPanel();
+      return;
+    }
+
+    // Vantagem / Desvantagem
+    const modeBtn = e.target.closest('[data-dice-mode]');
+    if (modeBtn) {
+      const m = modeBtn.dataset.diceMode;
+      selMode = selMode === m ? '' : m;
+      renderPanel();
+      return;
+    }
+
+    // Repetir rolagem do histórico
+    const repBtn = e.target.closest('[data-repeat-expr]');
+    if (repBtn) {
+      executeRoll(repBtn.dataset.repeatExpr, { label: repBtn.dataset.repeatLabel || '', hidden: selHidden && App.isMaster() });
+      return;
+    }
+
+    // Centralizar câmera no token clicado na iniciativa
+    const focusBtn = e.target.closest('[data-focus-tok]');
+    if (focusBtn) {
+      App.emit('vtt:focus-token', { tokenId: focusBtn.dataset.focusTok });
+      return;
+    }
+
+    // Rolar iniciativa individual
+    const rollInitBtn = e.target.closest('[data-roll-init]');
+    if (rollInitBtn) {
+      executeCombatOp({ op: 'roll_initiative', tokenId: rollInitBtn.dataset.rollInit });
+      return;
+    }
+
+    // Remover combatente
+    const remCombBtn = e.target.closest('[data-rem-comb]');
+    if (remCombBtn) {
+      executeCombatOp({ op: 'remove_combatant', tokenId: remCombBtn.dataset.remComb });
+      return;
+    }
+
+    // Operações de combate
+    const combOpBtn = e.target.closest('[data-combat-op]');
+    if (combOpBtn) {
+      const op = combOpBtn.dataset.combatOp;
+      if (op === 'stop') {
+        const ok = await App.confirm({
+          title: 'Encerrar Combate',
+          message: 'Deseja finalizar o combate atual e limpar a ordem de iniciativa?',
+          confirmText: 'Encerrar',
+          danger: true
+        });
+        if (!ok) return;
+      }
+      executeCombatOp({ op: op });
+      return;
+    }
+
+    // Ações diversas [data-play-act]
+    const actBtn = e.target.closest('[data-play-act]');
+    if (!actBtn) return;
+    const act = actBtn.dataset.playAct;
+
+    if (act === 'close') {
+      panelOpen = false;
+      renderFab();
+      renderPanel();
+    } else if (act === 'toggle-mute') {
+      App.setPref('muted', !App.prefs.muted);
+      renderPanel();
+    } else if (act === 'reset-dice') {
+      selSides = 20;
+      selQty = 1;
+      selMod = 0;
+      selMode = '';
+      customExpr = '';
+      customLabel = '';
+      renderPanel();
+    } else if (act === 'roll-now') {
+      executeRoll(getCurrentExpr(), {
+        mode: selMode,
+        label: customLabel.trim(),
+        hidden: App.isMaster() && selHidden
+      });
+    } else if (act === 'repeat-last' && lastRollReq) {
+      executeRoll(lastRollReq.expr, lastRollReq);
+    } else if (act === 'add-reinforce') {
+      const sel = document.getElementById('combat-add-tok');
+      if (sel && sel.value) {
+        executeCombatOp({ op: 'add_combatant', tokenId: sel.value });
+      }
+    }
+  });
+
+  // Atalhos de teclado: D abre/fecha dados; Enter nos campos rola; Esc fecha painel
+  document.addEventListener('keydown', function (e) {
+    if (!App.getUser()) return;
+    if (e.key === 'Escape' && panelOpen) {
+      panelOpen = false;
+      renderFab();
+      renderPanel();
+      return;
+    }
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      if (e.key === 'Enter' && (e.target.id === 'dice-custom' || e.target.id === 'dice-label')) {
+        e.preventDefault();
+        executeRoll(getCurrentExpr(), { mode: selMode, label: customLabel.trim(), hidden: App.isMaster() && selHidden });
+      }
+      return;
+    }
+    if ((e.key === 'd' || e.key === 'D') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      panelOpen = !(panelOpen && activeTab === 'dice');
+      activeTab = 'dice';
+      renderFab();
+      renderPanel();
+    }
+  });
+
+  // ── Escuta de Eventos Globais (Sync, Ficha e Logout) ──────────────────────
+  document.addEventListener('play:quick-roll', function (e) {
+    const d = e.detail || {};
+    executeRoll(d.expr, { label: d.label || '' });
+  });
+
+  document.addEventListener('app:sync', function (e) {
+    const d = e.detail || {};
+
+    if (d.diceChanged) {
+      const log = getDiceLog();
+      const latest = log.length ? log[log.length - 1] : null;
+      if (latest && latest.id !== lastSeenDiceId) {
+        const hadPrev = Boolean(lastSeenDiceId);
+        lastSeenDiceId = latest.id;
+        if (hadPrev && latest.kind !== 'event') {
+          playDiceSound(latest);
+          showRollPopup(latest);
+        }
+      }
+    }
+
+    if (d.combatChanged) {
+      const c = getCombat();
+      const turnKey = c.phase + ':' + c.round + ':' + c.currentTokenId;
+      if (turnKey !== lastTurnKey) {
+        const hadPrev = Boolean(lastTurnKey);
+        lastTurnKey = turnKey;
+        if (hadPrev && c.phase === 'running' && isMyTurnNow()) {
+          playTurnChime();
+          App.toast('⚔️ É o seu turno no combate!', 'ok');
+        }
+      }
+    }
+
+    renderFab();
+    if (panelOpen && (d.diceChanged || d.combatChanged || d.mapChanged)) {
+      renderPanel();
+    }
+    if (d.combatChanged || d.mapChanged) {
+      renderInitStrip();
+    }
+  });
+
+  document.addEventListener('app:view', function () {
+    renderFab();
+    renderInitStrip();
+  });
+
+  document.addEventListener('app:logout', function () {
+    lastSeenDiceId = '';
+    lastTurnKey = '';
+    lastRollReq = null;
+    hideAll();
+  });
+
+  window.PlayModule = {
+    renderInitStrip: renderInitStrip,
+    quickRoll: executeRoll,
+    getCombat: getCombat,
+    getCurrentTurnEntry: currentTurnEntry
+  };
 })();
